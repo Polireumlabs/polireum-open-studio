@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Polireum Open Studio</title>
+  <meta name="description" content="Create images, video and audio on your own computer with your Polireum API key.">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <h1>Polireum Open Studio</h1>
+    <p>Free, open-source app. Generation is paid from your own Polireum API key, and only after you approve the price.</p>
+    <p class="small">Quick start: install <a href="https://nodejs.org/" target="_blank" rel="noopener noreferrer">Node.js 20 or newer</a>, unzip the download, and open a terminal in that folder. Run <code>node server.mjs</code>, then open <code>http://localhost:4173</code>. Get your key from <a href="https://polireum.dev/dashboard/keys" target="_blank" rel="noopener noreferrer">Polireum API keys</a>, paste it below, and choose Get price before approving.</p>
+  </header>
+  <main>
+    <section class="card" aria-labelledby="key-title">
+      <h2 id="key-title">1. Your API key</h2>
+      <label for="key">Polireum API key</label>
+      <div class="row">
+        <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key">
+        <button id="check" type="button">Check balance</button>
+      </div>
+      <p class="small" id="balance" role="status">Kept in this page's memory only. It is never saved and is sent only to polireum.dev through this local app.</p>
+    </section>
+
+    <section class="card" aria-labelledby="make-title">
+      <h2 id="make-title">2. Create</h2>
+      <div class="tabs" role="group" aria-label="What to create">
+        <button type="button" data-kind="image" aria-pressed="true">Image</button>
+        <button type="button" data-kind="video" aria-pressed="false">Video</button>
+        <button type="button" data-kind="audio" aria-pressed="false">Audio</button>
+      </div>
+      <label for="model">Model</label>
+      <select id="model"></select>
+      <p class="small" id="model-note"></p>
+      <label for="prompt" id="prompt-label">Prompt</label>
+      <textarea id="prompt" rows="4" placeholder="Describe what you want to create"></textarea>
+      <div class="options" id="options"></div>
+      <div class="price" id="price" role="status">Press Get price to see the exact cost. Getting a price is free.</div>
+      <div class="row">
+        <button id="quote" type="button">Get price</button>
+        <button id="approve" type="button" class="primary" disabled>Approve and generate</button>
+      </div>
+      <p class="alert" id="message" role="alert" hidden></p>
+    </section>
+
+    <section class="card" aria-labelledby="jobs-title">
+      <h2 id="jobs-title">3. Your jobs</h2>
+      <p class="small">Jobs from this session, newest first. Checking a job is free. Save finished files: links are kept for a limited time.</p>
+      <ol id="jobs"></ol>
+      <p class="small" id="no-jobs">Nothing yet.</p>
+    </section>
+  </main>
+  <footer><p>MIT License. Not signed in to anything: this app talks only to the Polireum API with the key you enter.</p></footer>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>
