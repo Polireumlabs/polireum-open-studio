@@ -1,5 +1,7 @@
 // Polireum Open Studio - page logic. MIT License.
-// The API key stays in the variable below for as long as this page is open. It is never stored.
+// Device storage is optional, desktop-only, and handled in the main process.
+const device = window.studioDevice;
+let connecting = false, connected = false, remembered = false, accountRevision = 0;
 let apiKey = "";
 let kind = "image";
 let models = [];
@@ -94,14 +96,20 @@ const signature = () => JSON.stringify([kind, options(), $("prompt").value.trim(
 const matches = (snapshot) => snapshot.revision === revision && snapshot.apiKey === apiKey && snapshot.signature === signature();
 function refresh() {
   const m = current();
-  const locked = submitting || !!pending;
-  document.querySelectorAll("#key, #prompt, #model, #options input, #options select, [data-kind], #check").forEach((control) => { control.disabled = locked; });
-  $("quote").disabled = busy || !!pending || !m?.available;
-  $("approve").disabled = busy || (!pending && !quote);
+  const locked = submitting || !!pending || connecting;
+  document.querySelectorAll("#remember, #forget, #refresh, #key, #prompt, #model, #reload, #options input, #options select, [data-kind], #check").forEach((control) => { control.disabled = locked; });
+  $("forget").disabled = locked || busy;
+  $("example").disabled = locked || !!$("prompt").value.trim();
+  $("example").hidden = !!$("prompt").value.trim();
+  $("quote").disabled = busy || locked || !m?.available || !connected;
+  $("quote").classList.toggle("primary", !quote && !pending);
+  $("approve").hidden = !quote && !pending;
+  const tooSoon = quote && performance.now() < quote.readyAt;
+  $("approve").disabled = busy || (!pending && (!quote || tooSoon));
   $("approve").textContent = pending ? "Retry same request" : quote ? `Approve and generate - ${credits(quote.cents)}` : "Approve and generate";
 }
 async function getPrice() {
-  if (busy || pending) return;
+  if (busy || pending || !connected) return;
   clearQuote();
   const opts = options(), prompt = $("prompt").value.trim();
   if (!apiKey) return say("Enter your Polireum API key first.");
@@ -114,13 +122,15 @@ async function getPrice() {
     const cents = q?.total?.amount_cents;
     if (typeof q?.id !== "string" || !Number.isInteger(cents) || cents <= 0) throw new Error("The price could not be read. Nothing was charged.");
     if (q.generation_open === false) throw new Error("Generation is not open for this model yet. Nothing was charged.");
-    quote = { id: q.id, cents, kind, model: opts.model, prompt, ...snapshot };
+    quote = { id: q.id, cents, kind, model: opts.model, prompt, readyAt: performance.now() + 700, ...snapshot };
+    // A double click on Get price must never approve the new quote.
+    setTimeout(refresh, 750);
     $("price").replaceChildren("This will cost ", el("strong", { textContent: credits(cents) }), " if the job succeeds. Failed jobs are not charged. Nothing is charged until you approve.");
   } catch (e) { if (matches(snapshot)) say(e.message); }
   finally { busy = false; refresh(); }
 }
 async function approve() {
-  if (busy || (!pending && !quote)) return;
+  if (busy || (!pending && (!quote || performance.now() < quote.readyAt))) return;
   if (!matches(pending ?? quote)) {
     if (!pending) clearQuote();
     return say(pending ? "Restore the original choices and key before retrying the same request." : "Your choices changed. Get a new price before approving.");
@@ -132,6 +142,7 @@ async function approve() {
     const job = await api("POST", `/${request.kind}/jobs`, request.body, request.key, request.apiKey);
     pending = null; quote = null;
     track(request.kind, job);
+    void updateBalance();
     $("price").textContent = "Job started. Press Get price for the next one.";
   } catch (e) {
     if (e.status && e.status < 500 && e.status !== 408 && e.status !== 429) { pending = null; quote = null; say(e.message + " Get a new price to try again."); }
@@ -150,7 +161,14 @@ function track(k, j) {
 }
 const waiting = (j) => j.status === "queued" || j.status === "processing";
 async function poll(j) {
-  try { track(j.kind, await api("GET", `/${j.kind}/jobs/${j.id}`)); } catch { /* the next check tries again */ }
+  if (!connected || !jobs.includes(j)) return;
+  try {
+    const result = await api("GET", `/${j.kind}/jobs/${j.id}`);
+    if (jobs.includes(j)) {
+      track(j.kind, result);
+      if (!waiting(result)) void updateBalance();
+    }
+  } catch { /* the next check tries again */ }
 }
 setInterval(() => { if (!document.hidden) jobs.filter(waiting).forEach(poll); }, 5000);
 function renderJobs() {
@@ -169,19 +187,91 @@ function renderJobs() {
   }));
 }
 
-// ---- Wiring ----
-$("key").addEventListener("input", (e) => {
-  if (submitting || pending) { e.target.value = apiKey; return; }
-  apiKey = e.target.value.trim(); clearQuote();
-});
-$("check").addEventListener("click", async () => {
-  if (!apiKey) return say("Enter your Polireum API key first.");
+// ---- Connection and workspace ----
+const note = text => { $("balance").textContent = text; };
+function balance(a) {
+  if (!Number.isFinite(a?.balance?.available_cents)) throw new Error("We couldn't read your balance. Try again.");
+  note(`${credits(a.balance.available_cents)} available${a.livemode === false ? " · Test mode" : ""}${remembered ? " · Saved on this computer" : " · This session only"}`);
+}
+async function updateBalance() {
+  if (!connected) return;
+  const epoch = ++accountRevision;
   try {
-    const a = await api("GET", "/account");
+    const data = await api("GET", "/account");
+    if (epoch === accountRevision) balance(data);
+  } catch {
+    if (epoch === accountRevision) note("Balance unavailable. Use Refresh balance to try again.");
+  }
+}
+function showConnection(state) {
+  connected = state;
+  $("setup").hidden = $("keys").hidden = state;
+  $("refresh").hidden = !state;
+  $("forget").hidden = !state && !remembered;
+  $("forget").textContent = remembered ? "Disconnect & forget key" : "Disconnect";
+  $("key-title").textContent = state ? "Connected" : "Connect your account";
+  $("setup").closest("section").classList.toggle("connected", state);
+  refresh();
+}
+async function connect(savedKey) {
+  if (connecting || connected || pending || busy) return;
+  const key = savedKey || $("key").value.trim();
+  if (!key) { $("key").focus(); return note("Paste your Polireum API key to connect."); }
+  connecting = true;
+  refresh();
+  note("Checking your key and balance…");
+  try {
+    const account = await api("GET", "/account", null, null, key);
+    balance(account);
+    if (remembered && !savedKey) {
+      if (!await device.forget()) throw new Error("Remove the previous saved key before reconnecting.");
+      remembered = false;
+    }
+    if (device && !savedKey && $("remember").checked) {
+      remembered = !!(await device.save(key));
+      balance(account);
+      if (!remembered) note($("balance").textContent + ". Couldn’t save the key. Reconnect next time.");
+    }
+    apiKey = key;
+    $("key").value = "";
+    showConnection(true);
     say("");
-    $("balance").textContent = `Available: ${credits(a.balance.available_cents)}${a.livemode === false ? " (test mode)" : ""}. Add credits in your Polireum dashboard.`;
-  } catch (e) { say(e.message); }
-});
+  } catch (err) {
+    note(err.status === 401 || err.status === 403 ? "Key not accepted. Copy a valid key from your dashboard and try again." : err.message);
+    showConnection(false);
+  } finally { connecting = false; refresh(); }
+}
+async function disconnect() {
+  if (pending || busy || connecting) return;
+  connecting = true;
+  accountRevision++;
+  refresh();
+  apiKey = "";
+  jobs.length = 0;
+  renderJobs();
+  $("prompt").value = $("key").value = "";
+  $("remember").checked = false;
+  clearQuote();
+  say("");
+  if (remembered) remembered = !(await device.forget());
+  note(remembered ? "Couldn't delete your saved key. Try Disconnect & forget key again." : "Disconnected. Paste a key to reconnect.");
+  connecting = false;
+  showConnection(false);
+}
+$("check").onclick = () => connect();
+$("key").onkeydown = e => { if (e.key === "Enter") void connect(); };
+$("forget").onclick = disconnect;
+$("refresh").onclick = updateBalance;
+$("example").onclick = () => {
+  if ($("prompt").value.trim() || pending || submitting) return;
+  $("prompt").value = current()?.voices ? "Welcome to the studio. Let's bring your idea to life." : {
+    image: "A tiger meets the lens, amber eyes in sharp focus, soft jungle light.",
+    video: "Track backward as a tiger walks through the mist. Hold on its eyes.",
+    audio: "Low strings and soft drums build beneath a rainforest at dawn.",
+  }[kind];
+  clearQuote();
+  $("prompt").focus();
+};
 document.querySelectorAll("[data-kind]").forEach((b) => b.addEventListener("click", () => {
   if (busy || pending) return;
   kind = b.dataset.kind;
@@ -192,8 +282,31 @@ $("model").addEventListener("change", renderOptions);
 $("prompt").addEventListener("input", clearQuote);
 $("quote").addEventListener("click", getPrice);
 $("approve").addEventListener("click", approve);
-(async () => {
-  try { models = (await api("GET", "/models")).data ?? []; renderModels(); }
-  catch (e) { say("The model list could not be loaded. " + e.message); }
+async function loadModels() {
+  $("reload").hidden = true;
+  $("model-note").textContent = "Loading models…";
+  try {
+    models = (await api("GET", "/models", null, null, "")).data ?? [];
+    if (!models.length) throw new Error();
+    renderModels();
+  } catch {
+    $("model-note").textContent = "Check your internet connection and retry.";
+    $("reload").hidden = false;
+  }
   refresh();
-})();
+}
+$("reload").onclick = loadModels;
+refresh();
+void loadModels();
+if (device) {
+  $("remember-row").hidden = false;
+  connecting = true;
+  refresh();
+  device.restore().then(key => {
+    connecting = false;
+    remembered = key !== "";
+    if (key) void connect(key);
+    else if (key === null) { note("Saved key unavailable. You can remove it or reconnect."); showConnection(false); }
+    refresh();
+  }).catch(() => { connecting = false; refresh(); });
+}
