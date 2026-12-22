@@ -1,10 +1,45 @@
 {
   "name": "polireum-open-studio",
-  "version": "1.0.0",
-  "description": "A small local web app for creating images, video and audio with your own Polireum API key.",
+  "productName": "Polireum Open Studio",
+  "version": "1.1.0-beta.1",
+  "description": "Create images, videos, music and speech with your Polireum account.",
   "license": "MIT",
+  "author": "Polireum Labs",
   "private": true,
   "type": "module",
+  "main": "desktop.cjs",
   "engines": { "node": ">=20" },
-  "scripts": { "start": "node server.mjs" }
+  "scripts": {
+    "start": "node server.mjs",
+    "desktop": "electron .",
+    "test": "node --test studio.test.mjs",
+    "dist": "electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "dev.polireum.openstudio",
+    "icon": "icon.png",
+    "asar": true,
+    "files": ["desktop.cjs", "preload.cjs", "server.mjs", "public/**/*", "LICENSE"],
+    "npmRebuild": false,
+    "publish": null,
+    "win": { "target": "nsis", "artifactName": "Polireum-Open-Studio-Windows.exe" },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true
+    },
+    "mac": {
+      "category": "public.app-category.graphics-design",
+      "target": "dmg",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "artifactName": "Polireum-Open-Studio-Mac.dmg"
+    }
+  }
 }

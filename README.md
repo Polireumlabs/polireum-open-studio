@@ -1,72 +1,45 @@
 # Polireum Open Studio
 
-A small, open-source (MIT) web app that runs on your own computer and creates
-images, video and audio through the public Polireum API with **your own API key**.
+Create images, videos, music and speech from text. The app is free and open source. Generation runs online and uses Polireum credits after you approve a price.
 
-- **The app is free.** Download it, read it, change it, share it.
-- **Generation is paid.** Every image, video or audio job is charged in credits
-  to the Polireum account that owns the API key you enter. You always see the
-  price first and must approve it before anything is charged.
+**[Download the desktop beta](https://github.com/Polireumlabs/polireum-open-studio/releases/tag/v1.1.0-beta.1)** · [Use Studio in your browser](https://polireum.dev/studio) · [Original v1.0.0](https://github.com/Polireumlabs/polireum-open-studio/releases/tag/v1.0.0)
 
-## Quick start
+## Install
 
-You need [Node.js](https://nodejs.org) 20 or newer. Nothing else is installed.
+Choose the installer under **Assets**. You don't need the source ZIP, Node.js or a terminal to use the desktop app.
 
-```
-node server.mjs
-```
-
-Then open <http://localhost:4173> in your browser.
-
-1. Paste your Polireum API key (create one in your Polireum dashboard under API keys).
-2. Pick Image, Video or Audio, choose a model and write a prompt.
-3. Press **Get price** (free). The exact cost in credits is shown.
-4. Press **Approve and generate** to start the job. Only now can credits be spent.
-5. Wait for the result, then open or save the file. Result links are kept by the
-   provider for a limited time, so save what you want to keep.
-
-To use another port: `PORT=5000 node server.mjs`.
-
-## How it works
-
-`server.mjs` serves the page from `public/` and forwards a short, fixed list of
-requests to `https://polireum.dev/v1`:
-
-| Local route | Polireum API | Charged? |
+| Computer | Download | What to do |
 | --- | --- | --- |
-| `GET /api/models` | `GET /v1/models` | No |
-| `GET /api/account` | `GET /v1/account` | No |
-| `POST /api/{image,video,audio}/quotes` | `POST /v1/{...}/quotes` | No |
-| `POST /api/{image,video,audio}/jobs` | `POST /v1/{...}/jobs` | Yes, when the job succeeds |
-| `GET /api/{image,video,audio}/jobs/<id>` | `GET /v1/{...}/jobs/<id>` | No |
+| Windows x64 | [Windows installer](https://github.com/Polireumlabs/polireum-open-studio/releases/download/v1.1.0-beta.1/Polireum-Open-Studio-Windows.exe) | Open the EXE. Studio installs for your account and launches. Open it again from Start. |
+| Mac with Apple silicon or Intel | [Universal Mac disk image](https://github.com/Polireumlabs/polireum-open-studio/releases/download/v1.1.0-beta.1/Polireum-Open-Studio-Mac.dmg) | Open the DMG, drag Studio to Applications, then open it from there. |
 
-A job is sent with the quote, your prompt, `max_spend_cents` equal to the quoted
-price and a unique `Idempotency-Key`. If the answer is lost, **Retry same
-request** re-sends the same key, so the API returns the same job instead of
-starting a second one. Nothing is ever submitted or retried automatically.
+**Beta signing status** — Windows has no publisher signature. The Mac app has an ad hoc signature and has not been notarized by Apple. Your computer may warn you or block launch. If that happens, keep the protection enabled and [open Studio in your browser](https://polireum.dev/studio). Download only from this repository. SHA256SUMS.txt is included with the release.
 
-## Your key and your privacy
+## Make your first creation
 
-- The key lives only in the memory of the open page. It is not written to disk,
-  cookies or browser storage, and it is gone when you reload or close the tab.
-- The local server passes the key to `https://polireum.dev` and nowhere else. It
-  does not log requests, keys or prompts.
-- The server listens on `127.0.0.1` only and refuses requests that do not come
-  from its own page, so other sites and other computers cannot use it.
-- There are no dependencies, analytics or third-party scripts.
+1. Click **Get an API key**. Sign into Polireum in your browser, create a key and copy it.
+2. Paste the key in Studio and click **Connect**. The app shows your balance. On your own computer, you can check **Remember my key** before connecting.
+3. Choose **Image**, **Video** or **Audio** and a model. Write a prompt or select **Try an example**.
+4. Click **Get price** for a free quote. Check the cost in credits and dollars. Only **Approve and generate** submits a paid job.
+5. Open the result in your browser and save the file before its link expires. The app shows this session's creations only.
 
-## Limits
+If a request loses its connection, use **Retry same request**. Studio reuses the same job key and price limit. Before submitting a fresh job after restarting, check your account history to avoid paying twice.
 
-- Text prompts only: no reference photos and no video upscaling.
-- Models marked "not open yet" in `GET /v1/models` cannot be selected.
-- Your jobs list covers this session only; your account keeps the full history.
+## Privacy
 
-## Testing without spending
+The desktop app runs the workspace on a private loopback port. It forwards approved API requests to https://polireum.dev/v1. Media previews load from HTTPS result links. The API key stays in memory unless you explicitly enable remembering it. On Windows and Mac that option uses Electron safeStorage with OS-backed encryption. Use **Disconnect & forget key** before uninstalling or sharing a computer. Removing a local key does not revoke it in your dashboard.
 
-`POLIREUM_API_BASE` may point to a mock on your own machine
-(`http://127.0.0.1:<port>/v1` or `http://localhost:<port>/v1`). Any other
-address is refused, so the key can only ever go to polireum.dev or to localhost.
+## For developers
+
+Run the browser version with Node.js 20+ and `node server.mjs`, then visit http://localhost:4173. It needs no npm packages and never saves keys. Set POLIREUM_API_BASE to an HTTP mock on localhost or 127.0.0.1 with path /v1 for local CLI testing. The packaged app ignores this setting.
+
+For desktop development use Node.js 24 and `npm ci`, then `npm run desktop`. Run `npm test` for server tests and `npx electron integration.cjs` for the mock interaction test. No live key is required. The mock test is separate from the packaged application.
+
+* Windows build — `npm run dist -- --win nsis --x64`
+* Universal Mac build on macOS — `npm run dist -- --mac dmg --universal`
+
+Installers are written to dist. Desktop releases are built on GitHub-hosted Windows and Mac runners. Test any changes with a manual build before publishing another beta. There is no automatic updater. Check [Releases](https://github.com/Polireumlabs/polireum-open-studio/releases) for new versions.
 
 ## License
 
-MIT. See `LICENSE`.
+[MIT](LICENSE). Electron and bundled dependencies retain their own licenses.

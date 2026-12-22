@@ -77,11 +77,11 @@ function readBody(req, limit = 32 * 1024) {
   });
 }
 
-export function createServer({ api = DEFAULT_API, port = PORT } = {}) {
+export function createServer({ api = DEFAULT_API, port = PORT, token } = {}) {
   return http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", `http://${HOST}`);
-      if (!sameOrigin(req.headers, port)) return fail(res, 403, "This server only answers its own page on this computer.");
+      if ((token && req.headers["x-studio-session"] !== token) || !sameOrigin(req.headers, port || req.socket.localPort)) return fail(res, 403, "This server only answers its own page on this computer.");
       if (!url.pathname.startsWith("/api/")) {
         if (url.pathname === "/favicon.ico") { res.writeHead(204, SECURITY); return res.end(); }
         const file = req.method === "GET" && !url.search ? FILES[url.pathname] : null;
