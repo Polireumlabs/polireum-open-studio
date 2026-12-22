@@ -1,0 +1,10 @@
+{
+  "name": "polireum-open-studio",
+  "version": "1.0.0",
+  "description": "A small local web app for creating images, video and audio with your own Polireum API key.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node server.mjs" }
+}
