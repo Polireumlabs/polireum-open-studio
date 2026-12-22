@@ -1,0 +1,123 @@
+name: Windows publisher signing
+run-name: Verify a signed Windows candidate at ${{ github.sha }}
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-publisher-signing
+  cancel-in-progress: false
+
+# Configure the windows-signing environment for protected main-only releases.
+# Use a federated identity restricted to this repo and environment. Grant only
+# the Artifact Signing Certificate Profile Signer role on the selected profile.
+# This workflow never publishes a release or replaces the public beta.
+jobs:
+  sign:
+    if: github.repository == 'Polireumlabs/polireum-open-studio' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    environment: windows-signing
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SIGNING_ACCOUNT: ${{ vars.SIGNING_ACCOUNT }}
+      SIGNING_PROFILE: ${{ vars.SIGNING_PROFILE }}
+      SIGNING_ENDPOINT: ${{ vars.SIGNING_ENDPOINT }}
+      SIGNING_PUBLISHER: ${{ vars.SIGNING_PUBLISHER }}
+    steps:
+      - name: Check configuration before requesting credentials
+        shell: pwsh
+        env:
+          CLIENT: ${{ vars.AZURE_CLIENT_ID }}
+          TENANT: ${{ vars.AZURE_TENANT_ID }}
+          SUBSCRIPTION: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          foreach ($value in $env:CLIENT, $env:TENANT, $env:SUBSCRIPTION) {
+            if (!$value -or !($value -as [guid])) { throw "Missing or invalid Azure identity configuration" }
+          }
+          if ($env:SIGNING_ENDPOINT -notmatch '^https://[a-z0-9-]+\.codesigning\.azure\.net/?$') { throw "Use the regional Azure signing endpoint" }
+          foreach ($value in $env:SIGNING_ACCOUNT, $env:SIGNING_PROFILE) {
+            if ($value -notmatch '^[a-zA-Z0-9-]+$') { throw "Set the Azure account and Public Trust certificate profile names" }
+          }
+          if ([string]::IsNullOrWhiteSpace($env:SIGNING_PUBLISHER)) { throw "Set the exact certificate publisher name" }
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm test
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Require Azure signing for the app and installer
+        shell: bash
+        run: |
+          node --input-type=commonjs <<'NODE'
+          const { writeFileSync } = require("node:fs");
+          const { build } = require("./package.json");
+          const { SIGNING_ACCOUNT, SIGNING_PROFILE, SIGNING_ENDPOINT, SIGNING_PUBLISHER } = process.env;
+          build.forceCodeSigning = true;
+          build.win.azureSignOptions = {
+            endpoint: SIGNING_ENDPOINT.replace(/\/$/, ""),
+            codeSigningAccountName: SIGNING_ACCOUNT,
+            certificateProfileName: SIGNING_PROFILE,
+            publisherName: SIGNING_PUBLISHER,
+            fileDigest: "SHA256",
+            timestampDigest: "SHA256",
+            timestampRfc3161: "http://timestamp.acs.microsoft.com"
+          };
+          writeFileSync("windows-release.json", JSON.stringify(build));
+          NODE
+
+      - name: Sign in to Azure using GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build signed Windows x64 installer
+        run: npm run dist -- --config windows-release.json --win nsis --x64
+
+      - name: Verify signatures, expected publisher, timestamps and installed app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Confirm-StudioPublisher([string]$Path) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $Path
+            if ($signature.Status -ne 'Valid' -or !$signature.TimeStamperCertificate) {
+              throw "Missing timestamp or invalid signature on $Path"
+            }
+            $publisher = $signature.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+            if ($publisher -cne $env:SIGNING_PUBLISHER) { throw "Unexpected publisher on $Path" }
+            Write-Host "Verified $publisher on $Path"
+          }
+          $installer = (Resolve-Path 'dist/Polireum-Open-Studio-Windows.exe').Path
+          Confirm-StudioPublisher $installer
+          Confirm-StudioPublisher 'dist/win-unpacked/Polireum Open Studio.exe'
+          $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
+          if (!$setup.WaitForExit(120000) -or $setup.ExitCode -ne 0) { throw 'Install failed' }
+          $apps = @(Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'Polireum Open Studio.exe' -File)
+          if ($apps.Count -ne 1) { throw 'Expected exactly one installed app' }
+          Confirm-StudioPublisher $apps[0].FullName
+          $proc = Start-Process -FilePath $apps[0].FullName -ArgumentList '--studio-smoke-test' -PassThru
+          if (!$proc.WaitForExit(60000) -or $proc.ExitCode -ne 0) { throw 'Launch failed' }
+          $hash = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+          "$hash  Polireum-Open-Studio-Windows.exe" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+
+      - name: Store the verified candidate for release review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-windows-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            dist/Polireum-Open-Studio-Windows.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
