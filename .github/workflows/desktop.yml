@@ -1,0 +1,107 @@
+name: Desktop beta
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/desktop.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and test ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm test
+      - run: npm ci --no-audit --no-fund
+      - name: Build Windows per-user installer
+        if: runner.os == 'Windows'
+        run: npm run dist -- --win nsis --x64
+      - name: Install and launch on Windows without accessing an account
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Start-Process -FilePath ".\dist\Polireum-Open-Studio-Windows.exe" -ArgumentList "/S" -PassThru
+          if (!$setup.WaitForExit(120000) -or $setup.ExitCode -ne 0) { throw "Install failed" }
+          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "Polireum Open Studio.exe" | Select-Object -First 1
+          if (!$app) { throw "Installed executable missing" }
+          $proc = Start-Process -FilePath $app.FullName -ArgumentList "--studio-smoke-test" -PassThru
+          if (!$proc.WaitForExit(60000) -or $proc.ExitCode -ne 0) { throw "Launch failed" }
+      - name: Build universal Mac disk image
+        if: runner.os == 'macOS'
+        run: npm run dist -- --mac dmg --universal
+      - name: Mount the DMG, verify both architectures and launch offline
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          dmg=dist/Polireum-Open-Studio-Mac.dmg
+          mount="$RUNNER_TEMP/Studio"
+          hdiutil verify "$dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          bundle="$mount/Polireum Open Studio.app"
+          exe="$bundle/Contents/MacOS/Polireum Open Studio"
+          lipo -verify_arch arm64 x86_64 "$exe"
+          codesign --verify --deep --strict "$bundle"
+          "$exe" --studio-smoke-test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ runner.os }}
+          path: |
+            dist/Polireum-Open-Studio-Windows.exe
+            dist/Polireum-Open-Studio-Mac.dmg
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  beta:
+    needs: build
+    if: github.event_name == 'push' && github.repository == 'Polireumlabs/polireum-open-studio' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: installers
+      - name: Publish both tested installers as a prerelease
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          win=Polireum-Open-Studio-Windows.exe
+          mac=Polireum-Open-Studio-Mac.dmg
+          sha256sum "$win" "$mac" > SHA256SUMS.txt
+          cat > notes.md <<'NOTES'
+          **Choose the installer under Assets. No Node.js or terminal needed.**
+
+          * **Windows x64** — Open Polireum-Open-Studio-Windows.exe. It installs for your account and launches Studio.
+          * **Mac (Apple silicon or Intel)** — Open Polireum-Open-Studio-Mac.dmg, drag Studio to Applications, then open it.
+
+          **Beta** — Windows is unsigned. Mac has an ad hoc signature only, without Apple notarization. If your computer blocks the app, keep its protections enabled and [use Studio in your browser](https://polireum.dev/studio).
+
+          Choose **Get an API key**, paste your own key and click **Connect**. Try an example and get a free quote. Generating uses Polireum credits after approval. Save finished creations before closing. The source archives are for developers.
+          NOTES
+          gh release create v1.1.0-beta.1 "$win" "$mac" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "Polireum Open Studio 1.1 · Desktop beta" --notes-file notes.md
