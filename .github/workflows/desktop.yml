@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-universal-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15, macos-15-intel]
+        os: [windows-latest, macos-26, macos-15-intel]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -59,10 +59,10 @@ jobs:
           $proc = Start-Process -FilePath $app.FullName -ArgumentList "--studio-smoke-test" -PassThru
           if (!$proc.WaitForExit(60000) -or $proc.ExitCode -ne 0) { throw "Launch failed" }
       - name: Build universal Mac disk image
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15-intel'
         run: npm run dist -- --mac dmg --universal
       - name: Mount the DMG, verify both architectures and launch offline
-        if: matrix.os == 'macos-15'
+        if: matrix.os == 'macos-15-intel'
         run: |
           set -euo pipefail
           dmg=dist/Polireum-Open-Studio-Mac.dmg
@@ -76,7 +76,7 @@ jobs:
           codesign --verify --deep --strict "$bundle"
           "$exe" --studio-smoke-test
       - uses: actions/upload-artifact@v7
-        if: matrix.os != 'macos-15-intel'
+        if: matrix.os != 'macos-26'
         with:
           name: installers-${{ runner.os }}
           path: |
