@@ -1,0 +1,27 @@
+name: Apple silicon editor QA
+on:
+  push:
+    branches: ['qa/timeline-audio']
+    paths: ['.github/workflows/apple-qa.yml', 'integration.cjs', 'public/**']
+permissions:
+  contents: read
+jobs:
+  editor:
+    timeout-minutes: 8
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: Test Mac editor with a local system sound
+        run: |
+          test "$(uname -m)" = arm64
+          export STUDIO_TEST_WAV="$RUNNER_TEMP/fixture.wav"
+          afconvert -f WAVE -d LEI16 /System/Library/Sounds/Glass.aiff "$STUDIO_TEST_WAV"
+          npx --no-install electron integration.cjs
