@@ -61,7 +61,11 @@ function readBody(req, limit = 32 * 1024) {
   });
 }
 
-export function createServer({ token, account = accountClient() } = {}) {
+export function createServer({
+  token,
+  recovery,
+  account = accountClient(),
+} = {}) {
   return http.createServer(async (req, res) => {
     try {
       if (
@@ -80,6 +84,14 @@ export function createServer({ token, account = accountClient() } = {}) {
       if (req.url === "/favicon.ico") {
         res.writeHead(204, SECURITY);
         return res.end();
+      }
+      if (
+        token &&
+        recovery &&
+        req.headers["x-open-studio"] === "1" &&
+        /^\/api\/recovery(?:\/\d{13})?$/.test(req.url)
+      ) {
+        return await recovery(req, res);
       }
       if (req.url !== "/api/desktop" || req.method !== "POST")
         return fail(res, 404, "Not found.");
@@ -103,6 +115,7 @@ export function createServer({ token, account = accountClient() } = {}) {
       const result = await account(data);
       return send(res, 200, "application/json", JSON.stringify(result));
     } catch (err) {
+      if (res.headersSent) return res.destroy();
       return fail(
         res,
         err.status || 500,

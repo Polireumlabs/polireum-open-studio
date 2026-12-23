@@ -9,22 +9,29 @@ A free, MIT-licensed desktop editor with a storyboard, preview, workflow view, g
 * [Windows x64](https://github.com/Polireumlabs/polireum-open-studio/releases/download/v1.2.0-beta.1/Polireum-Open-Studio-Windows.exe) — open the EXE to install for this user.
 * [Mac, Intel or Apple silicon](https://github.com/Polireumlabs/polireum-open-studio/releases/download/v1.2.0-beta.1/Polireum-Open-Studio-Mac.dmg) — open the disk image and drag Studio to Applications.
 
-Windows is unsigned. Mac has an ad hoc signature and is not notarized. If installation is blocked, leave protections on and use [Web Studio](https://polireum.dev/studio). No automatic updates. Download future versions from [Releases](https://github.com/Polireumlabs/polireum-open-studio/releases).
+Windows is unsigned. Mac has an ad hoc signature and is not notarized. If installation is blocked, leave protections on and use [Web Studio](https://polireum.dev/studio). The 1.2 beta has no automatic updates. Download future versions from [Releases](https://github.com/Polireumlabs/polireum-open-studio/releases).
 
 If you used the previous beta's Remember key option, use Disconnect & forget key there before upgrading. This release does not read the old key file. You can revoke an unused key from the website.
 
-## Try the editor on this QA branch
+## Open Studio 1.3 beta candidate
 
-The download links above still point to the published beta. Run this branch from source to try the changes.
+The links above still point to the previous public beta. That version needs one manual upgrade to get the updater. Save your current project before installing a new build.
 
-1. Click **Quick start** or **New project**. Select **Import** to add a photo or video. No account or credits are needed for local editing.
-2. Drag shots in the storyboard to reorder them. Double-click a shot to set its duration. Click the ruler, then **Split**. Press Space to play or pause.
-3. Click **Add audio** to import a file. Each of the two audio tracks starts at the beginning of the video. Select a track to set its volume or replace its file. The sample is silent.
-4. Click **Save project** before quitting. Open the project title to reopen a saved file. Check the sound summary under **Export** before saving your WebM. Keep the editor in front during real-time export and check playback before sharing.
+* **Quick start** walks you through a first edit. Choose **New project** and **Import**, then drag shots in the storyboard, use the ruler and **Split**, and press Space to preview. Click **Add audio** to import a soundtrack. Each lane starts at the beginning of the video. Set its volume or mute it before exporting.
+* **Save project** keeps a permanent editable file. Studio also saves up to three recent recovery copies locally after timeline edits, with a short delay. Choose **Settings → Recover a project** after an interruption. These are rolling snapshots across projects with up to 180 MB of embedded media per copy. Large projects, low disk space and an interruption during a save can prevent recovery of recent edits. Watch for the “Saved locally” status. Keep permanent copies before starting a different project.
+* Recovery copies contain imported media, names and timeline settings. They are unencrypted files in the Recovery subfolder of the current operating system user's Studio data directory. They remain on the device after sign-out. People using that same computer account can read them. Unsent prompts, credentials, job history and account balances are excluded.
+* **Settings → Check for updates** checks this repository's public releases. Installed apps also check at launch and every six hours. The request goes directly to GitHub and includes no Polireum account, project or session data. The beta accepts newer beta and stable releases. Stable builds skip prereleases. A matching signed update can download in the background. Choose **Restart & update** or **Remind me later**. Save any unsent prompts before restarting. Restart waits for project recovery and is blocked during active exports, transfers and pending or unresolved generation requests.
+* **Settings → What’s new** explains changes. The current Windows candidate is unsigned. Mac builds use an ad hoc signature until Developer ID signing and notarization are available. Mac automatic installation needs a signed baseline, so users of an ad hoc beta will need to install a signed Mac build manually.
 
-Run `npx electron integration.cjs` with `STUDIO_TEST_WAV` set to a path to a short, audible WAV file under 3 MB to test audio export. The test decodes the exported WebM and checks the signal and duration locally.
+## Preparing an update
 
-## Use the published beta
+1. Increment the version in both package files. Use the matching GitHub tag `vX.Y.Z` or `vX.Y.Z-beta.N`. Run the native desktop checks. The candidate workflow stages a draft only. The previous public release stays available. Never publish unsigned builder-generated update manifests.
+2. For Windows, use the existing approved SignPath workflow on main. Review the signed installer and its freshly computed channel file. The updater checks the installer signature, timestamp, publisher, product and version. An unsigned installer is ineligible for automatic installation.
+3. For macOS, use Developer ID Application signing, hardened runtime, notarization and stapling. Build a universal DMG and zip the same stapled application as `Polireum-Open-Studio-Mac.zip`. On the signing Mac, run `node release-feed.cjs signed` against that folder to validate the bundle and write the channel metadata.
+4. Attach the final signed installer, Mac DMG and ZIP, and verified channel files to the corresponding GitHub release. Use `beta.yml` and `beta-mac.yml` for betas or `latest.yml` and `latest-mac.yml` for stable versions. Recompute the public checksums from final files. Withhold each platform's manifest until its verified package is ready. Incompatible releases offer a manual GitHub link.
+5. Before rollout, test a real signed upgrade from the prior installed version on each supported platform, including postponement, offline launch and project recovery. No signing secrets belong in the repository.
+
+## Using the previously published beta
 
 1. Explore the silent sample storyboard. Open the project title to start a new project, save a file or reopen one. Save before quitting. There is no automatic project sync or autosave.
 2. Choose **Sign in**. Enter the email you use at Polireum.dev and the code in your inbox. Verifying a new address creates a new account. On a private Windows or Mac computer, you may select **Remember me**. Use the account menu to refresh your balance, open the web credit store or sign out.
@@ -52,7 +59,7 @@ Studio sends your user session to Polireum.dev for your balance, model availabil
 
 Use Node.js 24 and `npm ci`, then `npm run desktop`. The desktop client discovers its public settings at `https://polireum.dev/api/public/desktop`. Signed-in requests use the website's verified user, quote, job and wallet services. No service keys belong in this repository. The standalone command `npm start` is a local editing preview with account operations disabled.
 
-Run `npm test` for boundary and session tests and `npx electron integration.cjs` for the offline interaction test. Neither needs an account or submits paid work. Build with `npm run dist -- --win nsis --x64` or on macOS `npm run dist -- --mac dmg --universal`. GitHub Actions verifies the built installers prior to the beta release.
+After `npm ci`, run `npm test` for boundary and session tests and `npx electron integration.cjs` for the offline interaction test. Neither needs an account or submits paid work. Build with `npm run dist -- --win nsis --x64` or on macOS `npm run dist -- --mac dmg --universal`. GitHub Actions verifies the built installers prior to the beta release.
 
 ## License
 

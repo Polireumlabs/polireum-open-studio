@@ -3,6 +3,8 @@ const { app, BrowserWindow } = require("electron"),
   { once } = require("node:events"),
   assert = require("node:assert/strict");
 if (!process.env.STUDIO_TEST_WAV) app.disableHardwareAcceleration();
+app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app
   .whenReady()
   .then(async () => {
@@ -81,6 +83,14 @@ app
       },
     });
     const wc = win.webContents;
+    if (process.env.STUDIO_TEST_WAV) {
+      win.show();
+      win.focus();
+    }
+    wc.on("console-message", (_e, details) => {
+      if (details.level === "error")
+        console.log("Editor error", details.message?.slice(0, 150));
+    });
     wc.session.webRequest.onBeforeSendHeaders((d, cb) =>
       cb({
         requestHeaders: { ...d.requestHeaders, "x-studio-session": "unit" },
@@ -89,7 +99,7 @@ app
     await win.loadURL("http://127.0.0.1:" + s.address().port + "/");
     const js = (x) => wc.executeJavaScript(x, true);
     const wait = async (x) => {
-      for (let i = 0; i < 180; i++) {
+      for (let i = 0; i < 280; i++) {
         if (await js(x)) return;
         await new Promise((ok) => setTimeout(ok, 75));
       }
@@ -220,7 +230,9 @@ app
               const data=JSON.parse(await file.text());
               window.savedCheck=[data.gains[1],data.muted[2],data.tracks[1].name];
             } else if(this.download.endsWith('.webm')){
-              const ctx=new AudioContext();
+              window.decodeInfo={bytes:file.size};
+              setTimeout(()=>{if(!window.mediaCheck)window.mediaCheck={...window.decodeInfo,error:"Audio decode timeout"}},12000);
+              const ctx=new OfflineAudioContext(2,1,48000);
               const decoded=await ctx.decodeAudioData(await file.arrayBuffer());
               let peak=0;
               for (const value of decoded.getChannelData(0)) peak=Math.max(peak,Math.abs(value));
@@ -244,7 +256,7 @@ app
               const red=pixels.getImageData(0,0,32,18).data.filter((_,i)=>i%4===0);
               const contrast=Math.max(...red)-Math.min(...red);
               window.mediaCheck={bytes:file.size,peak,duration:decoded.duration,width:v.videoWidth,height:v.videoHeight,contrast};
-              await ctx.close();
+              v.remove();
             }
           } catch(err){window.mediaCheck={...window.decodeInfo,error:err.message}}
         };
@@ -258,7 +270,16 @@ app
       ]);
       await click("export");
       await js("document.querySelector('#content .accent').click()");
-      await wait("!!window.mediaCheck");
+      try {
+        await wait("!!window.mediaCheck");
+      } catch (e) {
+        console.error(
+          await js(
+            "({status:document.querySelector('#toast').textContent,modal:document.querySelector('#heading').textContent,progress:document.querySelector('progress')?.value,decode:window.decodeInfo})",
+          ),
+        );
+        throw e;
+      }
       const result = await js("window.mediaCheck");
       console.log("WebM audio analysis", result);
       assert.ok(
