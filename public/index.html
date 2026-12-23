@@ -1,70 +1,217 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Polireum Open Studio</title>
-  <link rel="stylesheet" href="/style.css">
-</head>
-<body>
-  <header>
-    <h1><svg aria-hidden="true" viewBox="0 0 64 64"><path fill="#ff7547" fill-rule="evenodd" d="M14 7H60L52 39H23L18 57H2ZM28 19L26 27H41L43 19Z"/></svg>Polireum <span>Open Studio</span></h1>
-    <span class="badge">Free app · Paid generation</span>
-  </header>
-  <main>
-    <section class="card account" aria-labelledby="key-title">
-      <div class="between">
-        <h2 id="key-title">Connect your account</h2>
-        <a id="keys" href="https://polireum.dev/dashboard/keys" target="_blank" rel="noopener noreferrer">Get an API key ↗</a>
-        <button id="forget" class="link" type="button" hidden>Disconnect &amp; forget key</button>
+  <head>
+    <meta charset="utf-8" />
+    <title>Polireum Open Studio</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div id="brand">
+        <svg viewBox="0 0 34 40" aria-hidden="true">
+          <path
+            fill="currentColor"
+            stroke="none"
+            d="M3 38V9L24 0l7 8v16l-10 5-7-7 10-5V9l-14 6v19Z"
+          /></svg
+        ><b>POLIREUM</b> Open Studio
       </div>
-      <div id="setup">
-        <div class="row">
-          <input id="key" aria-label="Polireum API key" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your Polireum API key">
-          <button id="check" type="button" class="primary">Connect</button>
+      <button id="project" title="Manage project">
+        <i data-i="Folder"></i><span id="title">The Last Guardian</span
+        ><i data-i="Save"></i>
+      </button>
+      <div class="right">
+        <button id="credits" title="Polireum account and credits">
+          <i data-i="Coins"></i><span id="balance">Sign in</span></button
+        ><button class="white" id="export"><i data-i="Upload"></i>Export</button
+        ><button id="account" aria-label="Polireum account">
+          <i data-i="UserRound"></i>
+        </button>
+      </div>
+    </header>
+    <main>
+      <nav>
+        <button id="home"><i data-i="House"></i>Home</button>
+        <button id="assets"><i data-i="Images"></i>Assets</button>
+        <button id="create" class="active">
+          <i data-i="Sparkles"></i>Create
+        </button>
+        <button id="canvas"><i data-i="SquarePen"></i>Canvas</button>
+        <button id="audio"><i data-i="Music"></i>Audio</button>
+        <button id="history"><i data-i="History"></i>History</button>
+        <button id="settings" title="Settings" aria-label="Settings">
+          <i data-i="Settings"></i>
+        </button>
+      </nav>
+      <aside id="board" class="panel">
+        <div class="head">
+          Storyboard<button title="Add shots" class="box" id="add">
+            <i data-i="Plus"></i>
+          </button>
         </div>
-        <label class="check" id="remember-row" hidden><input id="remember" type="checkbox">Remember my key on this computer</label>
+        <div id="shots"></div>
+      </aside>
+      <section id="viewer">
+        <div id="viewtop">
+          <div class="group">
+            <button id="previewTab" class="on">
+              <i data-i="Play"></i> Preview</button
+            ><button id="workflow"><i data-i="Workflow"></i> Workflow</button>
+          </div>
+          <div class="right">
+            <select id="shape" aria-label="Canvas aspect ratio">
+              <option>16:9</option>
+              <option>9:16</option>
+              <option>1:1</option>
+              <option>4:3</option>
+              <option>2.39:1</option></select
+            ><button class="box" id="fit" title="Fit or fill the canvas">
+              Fit</button
+            ><button id="expand" class="box" title="Expand viewer">
+              <i data-i="Maximize"></i>
+            </button>
+          </div>
+        </div>
+        <div id="stage">
+          <div id="preview"></div>
+          <div id="graph" hidden></div>
+        </div>
+        <div id="transport">
+          <span id="time"></span>
+          <div>
+            <button title="Previous shot" id="prev">
+              <i data-i="SkipBack"></i></button
+            ><button title="Play or pause (Space)" id="play">
+              <i data-i="Play"></i></button
+            ><button id="next" title="Next shot">
+              <i data-i="SkipForward"></i>
+            </button>
+          </div>
+          <div class="right">
+            <button id="volume" title="Toggle sound">
+              <i data-i="Volume2"></i></button
+            ><button title="Fullscreen" id="full">
+              <i data-i="Maximize"></i>
+            </button>
+          </div>
+        </div>
+        <div id="flow">
+          <button id="promptNode"><i data-i="FileText"></i>Prompt</button><s></s
+          ><button id="keyNode"><i data-i="Image"></i>Keyframe</button><s></s
+          ><button id="motionNode"><i data-i="Focus"></i>Motion</button><s></s
+          ><button id="outputNode"><i data-i="Box"></i>Output</button>
+        </div>
+      </section>
+      <aside id="inspector" class="panel">
+        <div class="head">
+          Generate<button
+            id="sync"
+            class="box"
+            title="Refresh account and catalog"
+          >
+            <i data-i="RefreshCw"></i>
+          </button>
+        </div>
+        <div id="tabs">
+          <button data-kind="image">Image</button
+          ><button class="on" data-kind="video">Video</button
+          ><button data-kind="audio">Audio</button>
+        </div>
+        <div id="fields">
+          <label>Model<select id="model"></select></label>
+          <div id="reference">
+            Start frame
+            <div class="frame">
+              <button id="frame" title="Choose a start frame"></button
+              ><button id="choose" class="box" title="Change start frame">
+                <i data-i="Repeat2"></i></button
+              ><span id="refStatus"></span>
+            </div>
+          </div>
+          <label
+            ><span id="promptLabel">Prompt</span
+            ><textarea id="prompt" rows="3">
+Slow push in as the tiger lowers its head. Mist drifts through the trees.</textarea
+            >
+          </label>
+          <div id="options"></div>
+          <label id="cameraRow"
+            >Camera
+            <div class="camera">
+              <i data-i="Video"></i
+              ><select id="camera">
+                <option>Dolly in</option>
+                <option>Static</option>
+                <option>Pan left</option>
+                <option>Pan right</option>
+                <option>Orbit</option>
+                <option>Handheld</option>
+                <option>Prompt only</option>
+              </select>
+            </div></label
+          >
+          <button id="generate" class="accent">
+            <i data-i="Sparkles"></i>Sign in to generate
+          </button>
+          <div id="after"></div>
+          <div id="status" role="status"></div>
+        </div>
+      </aside>
+    </main>
+    <footer>
+      <div id="tools">
+        <b>Timeline</b
+        ><button id="trim" title="Edit selected clip">
+          <i data-i="MousePointer2"></i></button
+        ><button id="cut" title="Split at playhead">
+          <i data-i="Scissors"></i></button
+        ><button id="snap" title="Snap to clip edges" class="on">
+          <i data-i="Magnet"></i></button
+        ><button id="undo" title="Undo"><i data-i="Undo2"></i></button
+        ><button id="redo" title="Redo"><i data-i="Redo2"></i></button>
+        <div class="right">
+          <button id="zoomOut" title="Zoom out"><i data-i="Minus"></i></button
+          ><input
+            type="range"
+            id="zoom"
+            min="1"
+            max="5"
+            value="1"
+            step=".25"
+            aria-label="Timeline zoom"
+          /><button id="zoomIn" title="Zoom in"><i data-i="Plus"></i></button>
+        </div>
       </div>
-      <div class="between">
-        <span class="small" id="balance" role="status">Checking your balance is free. You approve the price before each generation.</span>
-        <button class="link" id="refresh" type="button" hidden>Refresh balance</button>
+      <div id="tracks">
+        <div id="trackNames"></div>
+        <div id="scroll">
+          <div id="lanes">
+            <div id="ruler"></div>
+            <div id="film"></div>
+            <div class="wave"></div>
+            <div class="wave score"></div>
+            <div id="needle"></div>
+          </div>
+        </div>
       </div>
-    </section>
-    <section class="card make" aria-labelledby="make-title">
-      <h2 id="make-title">Create</h2>
-      <div class="tabs" role="group" aria-label="What to create">
-        <button type="button" data-kind="image" aria-pressed="true">Image</button>
-        <button type="button" data-kind="video" aria-pressed="false">Video</button>
-        <button type="button" data-kind="audio" aria-pressed="false">Audio</button>
+    </footer>
+    <dialog id="modal">
+      <div class="head">
+        <strong id="heading"></strong
+        ><button aria-label="Close" id="close"><i data-i="X"></i></button>
       </div>
-      <label for="model">Model</label>
-      <select id="model"></select>
-      <p class="small" id="model-note">Loading models…</p>
-      <button type="button" id="reload" hidden>Retry loading models</button>
-      <div class="between">
-        <label for="prompt" id="prompt-label">Prompt</label>
-        <button id="example" class="link" type="button">Try an example</button>
-      </div>
-      <textarea id="prompt" rows="3" placeholder="Describe what you want to create"></textarea>
-      <div class="options" id="options"></div>
-      <div class="price" id="price" role="status">Get a free price before you generate.</div>
-      <div class="row">
-        <button id="quote" type="button" disabled>Get price</button>
-        <button id="approve" type="button" class="primary" disabled>Approve and generate</button>
-      </div>
-      <p class="alert" id="message" role="alert" hidden></p>
-    </section>
-    <section class="card results" aria-labelledby="jobs-title">
-      <div class="between"><h2 id="jobs-title">Your creations</h2><span class="small">This session</span></div>
-      <ol id="jobs" aria-live="polite"></ol>
-      <div id="no-jobs">
-        <div class="orbit" aria-hidden="true"></div>
-        <strong>Your preview will appear here</strong>
-        <span class="small">Choose a format and describe your idea.<br>Try an example if you need inspiration.</span>
-      </div>
-      <p class="small hint">Save finished files before closing Studio. Result links expire.</p>
-    </section>
-  </main>
-  <script src="/app.js" type="module"></script>
-</body>
+      <div id="content"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <input
+      id="mediaInput"
+      type="file"
+      accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,audio/*"
+      multiple
+      hidden
+    />
+    <input id="openInput" type="file" accept=".json,.polireum" hidden />
+  </body>
 </html>

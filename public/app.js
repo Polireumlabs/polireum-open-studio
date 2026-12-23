@@ -1,312 +1,721 @@
-// Polireum Open Studio - page logic. MIT License.
-// Device storage is optional, desktop-only, and handled in the main process.
-const device = window.studioDevice;
-let connecting = false, connected = false, remembered = false, accountRevision = 0;
-let apiKey = "";
-let kind = "image";
-let models = [];
-let quote = null;     // { id, cents, credits, signature } for the options currently on screen
-let pending = null;   // a job request whose answer was lost: re-sent only when you press Retry
-let busy = false;
-let submitting = false;
-let revision = 0;
-const jobs = [];      // { kind, id, model, status, cents, urls, error }
-
-const $ = (id) => document.getElementById(id);
-const el = (tag, props = {}, ...children) => {
-  const n = Object.assign(document.createElement(tag), props);
-  n.append(...children);
-  return n;
-};
-const credits = (cents) => `${(cents * 2).toLocaleString("en-US")} credits ($${(cents / 100).toFixed(2)})`;
-
-async function api(method, path, body, idempotencyKey, requestKey = apiKey) {
-  const headers = { "x-open-studio": "1" };
-  if (requestKey) headers["x-polireum-key"] = requestKey;
-  if (body) headers["content-type"] = "application/json";
-  if (idempotencyKey) headers["idempotency-key"] = idempotencyKey;
-  const res = await fetch("/api" + path, { method, headers, body: body ? JSON.stringify(body) : undefined, cache: "no-store" });
-  let data = null;
-  try { data = await res.json(); } catch { /* handled below */ }
-  if (!res.ok || !data) throw Object.assign(new Error(data?.error?.message ?? `The request failed (${res.status}).`), { status: res.status });
-  return data;
-}
-function say(text) {
-  $("message").textContent = text;
-  $("message").hidden = !text;
-}
-
-// ---- Models and options, taken from GET /v1/models ----
-const usable = (m) => m.modality === kind && (kind !== "video" || (m.modes ?? []).includes("text-to-video"));
+import {
+  $,
+  el,
+  icon,
+  button,
+  label,
+  note,
+  openPanel,
+  close,
+  toast,
+  link,
+  safeURL,
+  shot,
+  addFile,
+  setupTimeline,
+  exportPanel,
+} from "./timeline.js";
+setupTimeline();
+let models = [],
+  kind = "video",
+  email = "",
+  canSave = false,
+  remembered = false,
+  wallet,
+  quote,
+  retry,
+  working = false,
+  revision = 0,
+  owner = 0,
+  reference = "",
+  enabled = false,
+  loading = false;
+const jobs = new Map(),
+  pending = (j) => ["processing", "queued"].includes(j?.status);
+const credits = (c) =>
+  Number.isSafeInteger(c) ? (c * 2).toLocaleString("en-US") + " credits" : "—";
+const price = (c) => credits(c) + " · $" + (c / 100).toFixed(2);
 const current = () => models.find((m) => m.id === $("model").value);
-function select(id, label, values, show = (v) => v) {
-  const s = el("select", { id });
-  for (const v of values) s.append(el("option", { value: String(v), textContent: show(v) }));
-  s.addEventListener("change", clearQuote);
-  return el("label", {}, label, s);
+const setStatus = (msg) => $("status").replaceChildren(msg);
+const samplePrompts = {
+  video: $("prompt").value,
+  image:
+    "A Bengal tiger in a rainforest at sunrise, mist glowing in shafts of warm light.",
+  audio: "Quiet rainforest ambience at dawn.",
+};
+const prompts = { ...samplePrompts };
+async function request(data) {
+  const epoch = owner;
+  const response = await fetch("/api/desktop", {
+    method: "POST",
+    headers: { "X-Open-Studio": "1", "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  const r = await response.json();
+  if (epoch !== owner) throw Error("Account changed.");
+  if (response.status === 401) {
+    clearAccount();
+    update();
+  }
+  if (!response.ok || r.error)
+    throw Object.assign(
+      Error(
+        typeof r.error === "string"
+          ? r.error
+          : r.error?.message || "Please check your connection.",
+      ),
+      { status: response.status },
+    );
+  return r;
 }
-function check(id, label, checked) {
-  const c = el("input", { id, type: "checkbox", checked });
-  c.addEventListener("change", clearQuote);
-  return el("label", { className: "check" }, c, label);
+function clearAccount() {
+  owner++;
+  Object.assign(prompts, samplePrompts);
+  $("prompt").value = prompts[kind];
+  if ($("modal").open) close();
+  email = "";
+  wallet = null;
+  remembered = false;
+  jobs.clear();
+  retry = null;
+  quote = null;
+  reference = "";
+  revision++;
+  setStatus("");
+  $("after").textContent = "";
+  $("graph").replaceChildren();
+  showReference();
 }
-function renderModels() {
-  const list = models.filter(usable);
-  $("model").replaceChildren(...list.map((m) => el("option", { value: m.id, disabled: !m.available, textContent: m.name + (m.available ? "" : " (not open yet)") })));
-  const first = list.find((m) => m.available);
-  if (first) $("model").value = first.id;
-  renderOptions();
+function update() {
+  $("account").replaceChildren(
+    email ? email.slice(0, 2).toUpperCase() : icon("UserRound"),
+  );
+  $("balance").textContent = !email
+    ? "Sign in"
+    : wallet
+      ? (wallet.sandbox ? "Test · " : "") + credits(wallet.availableCents)
+      : "Account";
+  const low = wallet && quote && wallet.availableCents < quote.cents;
+  $("generate").replaceChildren(
+    icon("Sparkles"),
+    working
+      ? "Please wait…"
+      : !email
+        ? "Sign in to generate"
+        : retry
+          ? "Retry same request"
+          : low
+            ? "Add credits"
+            : quote
+              ? "Generate · " + credits(quote.cents)
+              : "Get price",
+  );
+  $("generate").disabled =
+    working || loading || (!!email && !current() && !retry);
+  $("after").textContent = !email
+    ? "Email code · No API key"
+    : retry
+      ? "Same request and spending limit"
+      : quote && wallet
+        ? low
+          ? "You need " + credits(quote.cents - wallet.availableCents) + " more"
+          : credits(wallet.availableCents - quote.cents) +
+            " remaining after generation"
+        : "Review the price before spending";
+  for (const n of document.querySelectorAll(
+    "#tabs button,#fields select,#fields input,#prompt,#choose,#frame",
+  ))
+    n.disabled = working || !!retry;
+  $("sync").disabled = loading || working;
 }
-function renderOptions() {
-  const m = current(), box = $("options");
-  box.replaceChildren();
-  clearQuote();
-  $("prompt-label").textContent = m?.voices ? "Text to speak" : kind === "audio" ? "Describe the music" : "Prompt";
-  $("model-note").textContent = !m ? "No model of this kind is listed." : !m.available ? "This model is not open yet." : (m.note ?? "");
-  if (!m) return;
-  const rates = (m.pricing?.rates ?? []).map((r) => String(r.option));
-  if (kind === "image") {
-    box.append(select("resolution", "Size", rates.filter((r) => /^\d+k$/i.test(r)).map((r) => r.toLowerCase()), (v) => v.toUpperCase()));
-    box.append(select("ratio", "Shape", m.aspect_ratios ?? ["1:1"]));
-  } else if (kind === "video") {
-    box.append(select("resolution", "Quality", m.resolutions ?? []));
-    box.append(select("duration", "Length", m.durations_seconds ?? [], (v) => v + " seconds"));
-    box.append(select("ratio", "Shape", m.aspect_ratios ?? ["16:9"]));
-    if (m.audio === "included") box.append(check("sound", "Include sound", true));
-  } else if (m.voices) box.append(select("voice", "Voice", m.voices));
-  else box.append(check("instrumental", "Instrumental (no vocals)", false));
-}
-function options() {
-  const m = current();
-  if (!m) return null;
-  const v = (id) => $(id)?.value;
-  if (kind === "image") return { model: m.id, resolution: v("resolution"), aspect_ratio: v("ratio") };
-  if (kind === "video") return { model: m.id, mode: "text-to-video", duration: Number(v("duration")), resolution: v("resolution"), aspect_ratio: v("ratio"), ...($("sound") ? { audio: $("sound").checked } : {}) };
-  return m.voices ? { model: m.id, voice: v("voice"), text: $("prompt").value.trim() } : { model: m.id, instrumental: $("instrumental").checked };
-}
-
-// ---- Price first, then explicit approval ----
-function clearQuote() {
+function change() {
   revision++;
   quote = null;
-  $("price").textContent = "Press Get price to see the exact cost. Getting a price is free.";
-  refresh();
+  if (!retry) setStatus("");
+  update();
+  if (!$("graph").hidden) drawGraph();
 }
-const signature = () => JSON.stringify([kind, options(), $("prompt").value.trim()]);
-const matches = (snapshot) => snapshot.revision === revision && snapshot.apiKey === apiKey && snapshot.signature === signature();
-function refresh() {
-  const m = current();
-  const locked = submitting || !!pending || connecting;
-  document.querySelectorAll("#remember, #forget, #refresh, #key, #prompt, #model, #reload, #options input, #options select, [data-kind], #check").forEach((control) => { control.disabled = locked; });
-  $("forget").disabled = locked || busy;
-  $("example").disabled = locked || !!$("prompt").value.trim();
-  $("example").hidden = !!$("prompt").value.trim();
-  $("quote").disabled = busy || locked || !m?.available || !connected;
-  $("quote").classList.toggle("primary", !quote && !pending);
-  $("approve").hidden = !quote && !pending;
-  const tooSoon = quote && performance.now() < quote.readyAt;
-  $("approve").disabled = busy || (!pending && (!quote || tooSoon));
-  $("approve").textContent = pending ? "Retry same request" : quote ? `Approve and generate - ${credits(quote.cents)}` : "Approve and generate";
+function saveJobs(list) {
+  for (const j of list) if (j?.id) jobs.set(j.id, j);
 }
-async function getPrice() {
-  if (busy || pending || !connected) return;
-  clearQuote();
-  const opts = options(), prompt = $("prompt").value.trim();
-  if (!apiKey) return say("Enter your Polireum API key first.");
-  if (!opts || !prompt) return say("Write a prompt first.");
-  const snapshot = { revision, signature: signature(), apiKey };
-  busy = true; say(""); refresh();
+async function overview() {
+  const model = current()?.id,
+    epoch = owner;
+  if (!email || !model) return;
+  const { snapshot } = await request({ action: "overview", model });
+  if (epoch !== owner || model !== current()?.id) return;
+  if (!snapshot || !Number.isSafeInteger(snapshot.availableCents))
+    throw Error("Balance unavailable. Refresh to try again.");
+  wallet = snapshot;
+  saveJobs(snapshot.jobs || []);
+  update();
+}
+async function init() {
+  if (loading || working) return;
+  loading = true;
+  update();
   try {
-    const q = await api("POST", `/${kind}/quotes`, opts, undefined, snapshot.apiKey);
-    if (!matches(snapshot)) return say("Your choices changed. Get a new price before approving.");
-    const cents = q?.total?.amount_cents;
-    if (typeof q?.id !== "string" || !Number.isInteger(cents) || cents <= 0) throw new Error("The price could not be read. Nothing was charged.");
-    if (q.generation_open === false) throw new Error("Generation is not open for this model yet. Nothing was charged.");
-    quote = { id: q.id, cents, kind, model: opts.model, prompt, readyAt: performance.now() + 700, ...snapshot };
-    // A double click on Get price must never approve the new quote.
-    setTimeout(refresh, 750);
-    $("price").replaceChildren("This will cost ", el("strong", { textContent: credits(cents) }), " if the job succeeds. Failed jobs are not charged. Nothing is charged until you approve.");
-  } catch (e) { if (matches(snapshot)) say(e.message); }
-  finally { busy = false; refresh(); }
-}
-async function approve() {
-  if (busy || (!pending && (!quote || performance.now() < quote.readyAt))) return;
-  if (!matches(pending ?? quote)) {
-    if (!pending) clearQuote();
-    return say(pending ? "Restore the original choices and key before retrying the same request." : "Your choices changed. Get a new price before approving.");
-  }
-  // The key is created once per approval. A retry re-sends exactly the same request and key, so it can never start a second job.
-  const request = pending ?? { kind: quote.kind, model: quote.model, key: crypto.randomUUID(), revision: quote.revision, signature: quote.signature, apiKey: quote.apiKey, body: { quote_id: quote.id, max_spend_cents: quote.cents, prompt: quote.prompt } };
-  busy = true; submitting = true; say(""); refresh();
-  try {
-    const job = await api("POST", `/${request.kind}/jobs`, request.body, request.key, request.apiKey);
-    pending = null; quote = null;
-    track(request.kind, job);
-    void updateBalance();
-    $("price").textContent = "Job started. Press Get price for the next one.";
+    const r = await request({ action: "init" });
+    models = r.models;
+    email = r.email;
+    canSave = r.canSave;
+    remembered = r.remembered;
+    enabled = true;
+    drawModels();
+    await overview();
   } catch (e) {
-    if (e.status && e.status < 500 && e.status !== 408 && e.status !== 429) { pending = null; quote = null; say(e.message + " Get a new price to try again."); }
-    else { pending = request; say((e.message || "The answer was lost.") + " Press Retry same request: it uses the same job key, so you are not charged twice."); }
+    setStatus(e.message + " Use refresh to reconnect.");
+  } finally {
+    loading = false;
+    update();
   }
-  busy = false; submitting = false; refresh();
 }
-
-// ---- Jobs: status checks are free ----
-function track(k, j) {
-  const urls = j.status === "succeeded" ? (j.audio?.variations ?? [j.image?.url ?? j.video?.url ?? j.audio?.url]).filter((u) => typeof u === "string" && u.startsWith("https://")) : [];
-  const row = { kind: k, id: j.id, model: j.model, status: j.status, cents: j.charged_cents || j.held_cents || j.amount_cents || 0, charged: j.charged_cents > 0, urls, error: j.error?.message ?? "" };
-  const at = jobs.findIndex((x) => x.id === j.id);
-  if (at >= 0) jobs[at] = row; else jobs.unshift(row);
-  renderJobs();
+function account() {
+  if (working) return;
+  if (email) {
+    const msg = note(
+      wallet
+        ? (wallet.sandbox ? "Test balance · " : "") +
+            credits(wallet.availableCents) +
+            " available · " +
+            credits(wallet.heldCents) +
+            " held"
+        : "Refresh your balance to continue.",
+    );
+    openPanel(
+      "Your Polireum account",
+      el("p", {}, email),
+      msg,
+      note(
+        remembered
+          ? "Signed in on this device."
+          : "Signed in for this session.",
+      ),
+      link(
+        "Add credits on Polireum.dev ↗",
+        "https://polireum.dev/dashboard/credits",
+      ),
+      link("All creations ↗", "https://polireum.dev/creations"),
+      button("Refresh balance", async () => {
+        try {
+          await overview();
+          close();
+          toast("Balance refreshed.");
+        } catch (e) {
+          close();
+          toast(e.message);
+        }
+      }),
+      button("Sign out", async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          await request({ action: "logout" });
+          clearAccount();
+          drawOptions();
+          close();
+          toast("Signed out. Imported media stays in this local project.");
+        } catch {
+          close();
+          toast("Sign-out incomplete. Try again.");
+        }
+      }),
+    );
+    return;
+  }
+  const address = el("input", {
+    type: "email",
+    autocomplete: "email",
+    placeholder: "you@example.com",
+    required: true,
+    maxLength: 254,
+  });
+  const code = el("input", {
+    inputMode: "numeric",
+    autocomplete: "one-time-code",
+    placeholder: "Verification code",
+    maxLength: 8,
+  });
+  const remember = el("input", { type: "checkbox" });
+  const error = el("p", { className: "error", role: "alert" });
+  const action = button(
+    "Send email code",
+    async () => {
+      if (!address.reportValidity()) return;
+      action.disabled = true;
+      error.textContent = "";
+      try {
+        if (!enabled) await init();
+        if (email) {
+          close();
+          return;
+        }
+        if (!enabled)
+          throw Error(
+            "Account service unavailable. Check your connection and retry.",
+          );
+        if (!sent) {
+          await request({ action: "send", email: address.value });
+          if (!action.isConnected) return;
+          sent = true;
+          address.disabled = true;
+          action.textContent = "Sign in";
+          $("content").replaceChildren(
+            note("Enter the code sent to " + address.value + "."),
+            label("Email code", code),
+            ...(canSave
+              ? [label("Remember me on this computer", remember)]
+              : []),
+            error,
+            action,
+            button("Use another email or resend", account),
+          );
+          code.focus();
+        } else {
+          const r = await request({
+            action: "verify",
+            code: code.value.trim(),
+            remember: remember.checked,
+          });
+          owner++;
+          email = r.email;
+          remembered = r.remembered;
+          code.value = "";
+          close();
+          change();
+          toast(
+            remember.checked && !remembered
+              ? "Signed in for this session only."
+              : "Signed in to Polireum.",
+          );
+          await overview().catch((e) => setStatus(e.message));
+        }
+      } catch (e) {
+        error.textContent = e.message;
+      } finally {
+        action.disabled = false;
+        update();
+      }
+    },
+    "accent",
+  );
+  let sent = false;
+  for (const field of [address, code])
+    field.onkeydown = (e) => {
+      if (e.key === "Enter") action.click();
+    };
+  openPanel(
+    "Sign in with Polireum",
+    note(
+      "Use your Polireum.dev email to access the same credits and creations. New here? Verifying creates an account.",
+    ),
+    label("Email address", address),
+    error,
+    action,
+    note("No API key. Signing in and checking prices are free."),
+  );
+  address.focus();
 }
-const waiting = (j) => j.status === "queued" || j.status === "processing";
-async function poll(j) {
-  if (!connected || !jobs.includes(j)) return;
-  try {
-    const result = await api("GET", `/${j.kind}/jobs/${j.id}`);
-    if (jobs.includes(j)) {
-      track(j.kind, result);
-      if (!waiting(result)) void updateBalance();
-    }
-  } catch { /* the next check tries again */ }
+function option(id, title, values, initial, format = String) {
+  if (!values?.length) return;
+  const field = el(
+    "select",
+    { id },
+    ...values.map((x) => el("option", { value: String(x) }, format(x))),
+  );
+  if (values.includes(initial)) field.value = String(initial);
+  $("options").append(label(title, field));
 }
-setInterval(() => { if (!document.hidden) jobs.filter(waiting).forEach(poll); }, 5000);
-function renderJobs() {
-  $("no-jobs").hidden = jobs.length > 0;
-  $("jobs").replaceChildren(...jobs.map((j) => {
-    const li = el("li", {}, el("div", { className: "meta" }, el("span", { textContent: `${j.model} - ${j.status}` }), el("span", { textContent: `${credits(j.cents)} ${j.charged ? "charged" : waiting(j) ? "on hold" : j.status === "failed" ? "not charged" : ""}` })));
-    j.urls.forEach((u, i) => {
-      if (j.kind === "image") li.append(el("img", { src: u, alt: "Result", referrerPolicy: "no-referrer", loading: "lazy" }));
-      else if (j.kind === "video") li.append(el("video", { src: u, controls: true, playsInline: true, preload: "metadata" }));
-      else li.append(el("audio", { src: u, controls: true, preload: "none" }));
-      li.append(el("a", { href: u, target: "_blank", rel: "noopener noreferrer", textContent: j.urls.length > 1 ? `Open file ${i + 1}` : "Open or save the file" }));
+function check(id, title, checked) {
+  const n = label(title, el("input", { id, type: "checkbox", checked }));
+  n.className = "wide";
+  $("options").append(n);
+}
+function showReference() {
+  $("frame").replaceChildren(
+    shot()?.type === "image"
+      ? el("img", { src: shot().src, alt: "Storyboard preview" })
+      : icon("Image"),
+  );
+  $("refStatus").textContent = reference ? "URL attached" : "Preview only";
+  if (reference) $("frame").replaceChildren(icon("Check"));
+}
+function choose() {
+  if (working || retry) return;
+  if (!current()?.reference) {
+    toast("Select a model that accepts a starting image.");
+    return;
+  }
+  const field = el("input", {
+    type: "url",
+    value: reference,
+    placeholder: "https://…",
+  });
+  const err = note("");
+  const set = (url) => {
+    reference = url;
+    close();
+    showReference();
+    change();
+  };
+  openPanel(
+    "Starting image",
+    note(
+      "Choose a generated image or paste a public HTTPS image URL. Local storyboard shots are never uploaded automatically.",
+    ),
+    label("Image URL", field),
+    err,
+    button(
+      "Use this image",
+      () => {
+        if (!safeURL(field.value) || field.value.length > 2048)
+          err.textContent = "Enter a public HTTPS link.";
+        else set(field.value);
+      },
+      "accent",
+    ),
+    button("Use text only", () => set("")),
+    ...[...jobs.values()]
+      .filter((j) => safeURL(j.image?.url))
+      .slice(0, 8)
+      .map((j) =>
+        button("Use " + j.model + " · " + j.id.slice(0, 6), () =>
+          set(j.image.url),
+        ),
+      ),
+  );
+}
+function drawModels() {
+  const last = $("model").value,
+    list = models.filter((m) => m.kind === kind);
+  $("model").replaceChildren(
+    ...list.map((m) => el("option", { value: m.id }, m.name)),
+  );
+  if (!list.length)
+    $("model").append(el("option", { value: "" }, "Connect to load models"));
+  else if (list.some((m) => m.id === last)) $("model").value = last;
+  else if (list.some((m) => m.id === "kling-4.0"))
+    $("model").value = "kling-4.0";
+  drawOptions();
+}
+function drawOptions() {
+  const m = current();
+  wallet = null;
+  reference = "";
+  $("options").replaceChildren();
+  $("promptLabel").textContent = m?.voices?.length ? "Text to speak" : "Prompt";
+  $("prompt").maxLength = m?.maxChars || 4000;
+  $("cameraRow").hidden = kind !== "video";
+  $("reference").hidden = kind === "audio" || !!(m && !m.reference);
+  showReference();
+  if (m) {
+    option("duration", "Duration", m.seconds, 5, (v) => v + " sec");
+    option(
+      "resolution",
+      "Resolution",
+      m.resolutions,
+      m.resolutions.includes("1080p") ? "1080p" : m.initial,
+    );
+    option("voice", "Voice", m.voices);
+    if (m.instrumental) check("instrumental", "Instrumental", false);
+    if (m.sound) check("sound", "Include sound", true);
+  }
+  change();
+}
+function switchKind(next) {
+  if (retry || working) return;
+  prompts[kind] = $("prompt").value;
+  kind = next;
+  $("prompt").value = prompts[kind];
+  for (const b of document.querySelectorAll("[data-kind]"))
+    b.classList.toggle("on", b.dataset.kind === next);
+  drawModels();
+  overview().catch((e) => setStatus(e.message));
+}
+function params() {
+  const m = current(),
+    model = m.id;
+  let prompt = $("prompt").value.trim();
+  if (!prompt) throw Error("Write a prompt first.");
+  if (kind === "video" && $("camera").value !== "Prompt only")
+    prompt += "\nCamera: " + $("camera").value + ".";
+  if (prompt.length > m.maxChars)
+    throw Error(
+      "Use up to " + m.maxChars + " characters including camera directions.",
+    );
+  const options = { model };
+  if ($("resolution")) options.resolution = $("resolution").value;
+  if ($("duration")) options.duration = Number($("duration").value);
+  if ($("sound")) options.audio = $("sound").checked;
+  if (kind === "video")
+    options.mode = reference ? "image-to-video" : "text-to-video";
+  if (kind !== "audio" && !(kind === "video" && reference) && m.ratios.length) {
+    const ratio = $("shape").value;
+    if (!m.ratios.includes(ratio))
+      throw Error(
+        "Choose a canvas shape supported by this model: " + m.ratios.join(", "),
+      );
+    options.aspect_ratio = ratio;
+  }
+  if ($("voice")) {
+    options.voice = $("voice").value;
+    options.text = prompt;
+  }
+  if ($("instrumental")) options.instrumental = $("instrumental").checked;
+  return {
+    model,
+    options,
+    prompt,
+    ...(reference ? { image_url: reference } : {}),
+  };
+}
+function result(j) {
+  const urls = (
+    j.audio?.variations?.length
+      ? j.audio.variations
+      : [j.image?.url || j.video?.url || j.audio?.url]
+  ).filter(safeURL);
+  const nodes = [
+    note(
+      j.model +
+        " · " +
+        j.status +
+        " · " +
+        credits(j.charged_cents || 0) +
+        " charged",
+    ),
+  ];
+  for (const [i, u] of urls.entries()) {
+    const add = button("Add to timeline", async () => {
+      add.disabled = true;
+      try {
+        const res = await fetch(u, {
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+        });
+        if (!res.ok) throw Error();
+        const blob = await res.blob();
+        await addFile(
+          new File([blob], j.model + " " + j.id.slice(0, 6), {
+            type: blob.type,
+          }),
+        );
+      } catch {
+        close();
+        toast(
+          "Open the result in your browser, save the file and import it via Assets.",
+        );
+      } finally {
+        add.disabled = false;
+      }
     });
-    if (j.error) li.append(el("span", { className: "small", textContent: j.error }));
-    if (waiting(j)) li.append(el("button", { type: "button", textContent: "Check now", onclick: () => poll(j) }));
-    return li;
-  }));
+    nodes.push(link("Open result " + (i + 1) + " ↗", u), add);
+  }
+  if (j.error?.message) nodes.push(note(j.error.message));
+  if (pending(j))
+    nodes.push(
+      button("Check status", () => {
+        close();
+        watch(j, owner, true);
+      }),
+    );
+  openPanel(
+    "Generation",
+    ...nodes,
+    note("Save results before their links expire."),
+  );
 }
-
-// ---- Connection and workspace ----
-const note = text => { $("balance").textContent = text; };
-function balance(a) {
-  if (!Number.isFinite(a?.balance?.available_cents)) throw new Error("We couldn't read your balance. Try again.");
-  note(`${credits(a.balance.available_cents)} available${a.livemode === false ? " · Test mode" : ""}${remembered ? " · Saved on this computer" : " · This session only"}`);
+function history() {
+  if (!email) return account();
+  const list = [...jobs.values()].sort((a, b) =>
+    String(b.created_at).localeCompare(String(a.created_at)),
+  );
+  openPanel(
+    "History",
+    link("All creations on Polireum.dev ↗", "https://polireum.dev/creations"),
+    note("Recent jobs for models opened this session."),
+    ...list.map((j) =>
+      button(j.model + " · " + j.status + " · " + j.id.slice(0, 6), () =>
+        result(j),
+      ),
+    ),
+    ...(!list.length ? [note("No recent jobs for this model.")] : []),
+  );
 }
-async function updateBalance() {
-  if (!connected) return;
-  const epoch = ++accountRevision;
+function showJob(j) {
+  setStatus(j.model + " · " + j.status + " ");
+  $("status").append(
+    button(pending(j) ? "Details" : "View result", () => result(j), "box"),
+  );
+}
+async function watch(job, epoch, now = false) {
+  if (epoch !== owner) return;
+  saveJobs([job]);
+  showJob(job);
+  if (!pending(job)) {
+    overview().catch(() => {});
+    return;
+  }
+  if (!now) await new Promise((ok) => setTimeout(ok, 6000));
+  if (epoch !== owner || !pending(jobs.get(job.id))) return;
   try {
-    const data = await api("GET", "/account");
-    if (epoch === accountRevision) balance(data);
+    const r = await request({ action: "poll", model: job.model, id: job.id });
+    if (!r.job) throw Error();
+    void watch(r.job, epoch);
   } catch {
-    if (epoch === accountRevision) note("Balance unavailable. Use Refresh balance to try again.");
+    if (epoch === owner)
+      setStatus("Open History to check this job. Do not submit it again.");
   }
 }
-function showConnection(state) {
-  connected = state;
-  $("setup").hidden = $("keys").hidden = state;
-  $("refresh").hidden = !state;
-  $("forget").hidden = !state && !remembered;
-  $("forget").textContent = remembered ? "Disconnect & forget key" : "Disconnect";
-  $("key-title").textContent = state ? "Connected" : "Connect your account";
-  $("setup").closest("section").classList.toggle("connected", state);
-  refresh();
-}
-async function connect(savedKey) {
-  if (connecting || connected || pending || busy) return;
-  const key = savedKey || $("key").value.trim();
-  if (!key) { $("key").focus(); return note("Paste your Polireum API key to connect."); }
-  connecting = true;
-  refresh();
-  note("Checking your key and balance…");
+async function generate() {
+  if (working || loading) return;
+  if (!email) return account();
+  if (!current() && !retry) return init();
+  if (!retry && quote && wallet?.availableCents < quote.cents) return account();
+  working = true;
+  update();
+  const rev = revision;
   try {
-    const account = await api("GET", "/account", null, null, key);
-    balance(account);
-    if (remembered && !savedKey) {
-      if (!await device.forget()) throw new Error("Remove the previous saved key before reconnecting.");
-      remembered = false;
+    if (!retry && !quote) {
+      const form = params();
+      setStatus("Checking price…");
+      await overview();
+      if (rev !== revision) return;
+      if (!wallet?.open)
+        throw Error("Generation unavailable for this model. Choose another.");
+      const { quote: q } = await request({
+        action: "quote",
+        model: form.model,
+        options: form.options,
+      });
+      if (rev !== revision) return;
+      if (
+        !q?.id ||
+        q.model !== form.model ||
+        !Number.isSafeInteger(q.total?.amount_cents) ||
+        q.total.amount_cents <= 0 ||
+        q.generation_open === false
+      )
+        throw Error("Could not verify the price. No job submitted.");
+      quote = {
+        id: q.id,
+        cents: q.total.amount_cents,
+        form: JSON.stringify(form),
+        ready: Date.now() + 900,
+      };
+      setStatus(price(quote.cents) + " · Press Generate to approve.");
+      return;
     }
-    if (device && !savedKey && $("remember").checked) {
-      remembered = !!(await device.save(key));
-      balance(account);
-      if (!remembered) note($("balance").textContent + ". Couldn’t save the key. Reconnect next time.");
+    if (!retry) {
+      if (Date.now() < quote.ready) return;
+      const form = params();
+      if (JSON.stringify(form) !== quote.form) {
+        change();
+        throw Error("Your selections changed. Check the price again.");
+      }
+      retry = {
+        action: "start",
+        model: form.model,
+        key: crypto.randomUUID(),
+        job: {
+          prompt: form.prompt,
+          quote_id: quote.id,
+          max_spend_cents: quote.cents,
+          ...(reference ? { image_url: reference } : {}),
+        },
+      };
+      quote = null;
     }
-    apiKey = key;
-    $("key").value = "";
-    showConnection(true);
-    say("");
-  } catch (err) {
-    note(err.status === 401 || err.status === 403 ? "Key not accepted. Copy a valid key from your dashboard and try again." : err.message);
-    showConnection(false);
-  } finally { connecting = false; refresh(); }
+    setStatus("Submitting your approved request…");
+    const { job } = await request(retry);
+    if (!job?.id) throw Error("Status unknown.");
+    retry = null;
+    void watch(job, owner);
+    if (pending(job)) void overview().catch(() => {});
+  } catch (e) {
+    if (e.status && e.status < 500 && ![408, 429].includes(e.status))
+      retry = null;
+    quote = null;
+    setStatus(
+      e.message + (retry ? " Retry only this request or check History." : ""),
+    );
+  } finally {
+    working = false;
+    update();
+  }
 }
-async function disconnect() {
-  if (pending || busy || connecting) return;
-  connecting = true;
-  accountRevision++;
-  refresh();
-  apiKey = "";
-  jobs.length = 0;
-  renderJobs();
-  $("prompt").value = $("key").value = "";
-  $("remember").checked = false;
-  clearQuote();
-  say("");
-  if (remembered) remembered = !(await device.forget());
-  note(remembered ? "Couldn't delete your saved key. Try Disconnect & forget key again." : "Disconnected. Paste a key to reconnect.");
-  connecting = false;
-  showConnection(false);
+function drawGraph() {
+  const nodes = [
+    ["Prompt", $("prompt").value.slice(0, 75), "promptNode"],
+    ["Keyframe", reference ? "Linked image" : "Text only", "keyNode"],
+    ["Motion", kind === "video" ? $("camera").value : kind, "motionNode"],
+    ["Output", current()?.name || "Studio", "outputNode"],
+  ];
+  $("graph").replaceChildren(
+    ...nodes.flatMap(([n, detail, id], i) => {
+      const b = button(el("strong", {}, n), () => $(id).click());
+      b.append(el("small", {}, detail));
+      return i ? [icon("MoveRight"), b] : [b];
+    }),
+  );
 }
-$("check").onclick = () => connect();
-$("key").onkeydown = e => { if (e.key === "Enter") void connect(); };
-$("forget").onclick = disconnect;
-$("refresh").onclick = updateBalance;
-$("example").onclick = () => {
-  if ($("prompt").value.trim() || pending || submitting) return;
-  $("prompt").value = current()?.voices ? "Welcome to the studio. Let's bring your idea to life." : {
-    image: "A tiger meets the lens, amber eyes in sharp focus, soft jungle light.",
-    video: "Track backward as a tiger walks through the mist. Hold on its eyes.",
-    audio: "Low strings and soft drums build beneath a rainforest at dawn.",
-  }[kind];
-  clearQuote();
+function view(graph) {
+  $("graph").hidden = !graph;
+  $("previewTab").classList.toggle("on", !graph);
+  $("workflow").classList.toggle("on", graph);
+  if (graph) drawGraph();
+}
+$("previewTab").onclick = () => view(false);
+$("workflow").onclick = $("canvas").onclick = () => view(true);
+$("create").onclick = () => {
+  view(false);
   $("prompt").focus();
 };
-document.querySelectorAll("[data-kind]").forEach((b) => b.addEventListener("click", () => {
-  if (busy || pending) return;
-  kind = b.dataset.kind;
-  document.querySelectorAll("[data-kind]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
-  renderModels();
-}));
-$("model").addEventListener("change", renderOptions);
-$("prompt").addEventListener("input", clearQuote);
-$("quote").addEventListener("click", getPrice);
-$("approve").addEventListener("click", approve);
-async function loadModels() {
-  $("reload").hidden = true;
-  $("model-note").textContent = "Loading models…";
-  try {
-    models = (await api("GET", "/models", null, null, "")).data ?? [];
-    if (!models.length) throw new Error();
-    renderModels();
-  } catch {
-    $("model-note").textContent = "Check your internet connection and retry.";
-    $("reload").hidden = false;
-  }
-  refresh();
-}
-$("reload").onclick = loadModels;
-refresh();
-void loadModels();
-if (device) {
-  $("remember-row").hidden = false;
-  connecting = true;
-  refresh();
-  device.restore().then(key => {
-    connecting = false;
-    remembered = key !== "";
-    if (key) void connect(key);
-    else if (key === null) { note("Saved key unavailable. You can remove it or reconnect."); showConnection(false); }
-    refresh();
-  }).catch(() => { connecting = false; refresh(); });
-}
+$("keyNode").onclick = $("frame").onclick = $("choose").onclick = choose;
+$("motionNode").onclick = () => {
+  if (kind !== "video") switchKind("video");
+  $("camera").focus();
+};
+$("promptNode").onclick = () => $("prompt").focus();
+$("outputNode").onclick = exportPanel;
+$("credits").onclick = $("account").onclick = account;
+$("history").onclick = history;
+$("settings").onclick = () =>
+  openPanel(
+    "Studio settings",
+    note("Polireum Open Studio · 1.2.0-beta.1"),
+    button("Account and credits", account),
+    button("Restore example prompt", () => {
+      if (!working && !retry) {
+        $("prompt").value = samplePrompts[kind];
+        change();
+      }
+      close();
+    }),
+    link(
+      "Code signing and privacy ↗",
+      "https://github.com/Polireumlabs/polireum-open-studio#code-signing-policy",
+    ),
+    note(
+      "Space plays or pauses. Double-click a shot to edit it. Save projects from the title bar before leaving.",
+    ),
+  );
+$("audio").onclick = () => switchKind("audio");
+for (const b of document.querySelectorAll("[data-kind]"))
+  b.onclick = () => switchKind(b.dataset.kind);
+$("model").onchange = () => {
+  drawOptions();
+  overview().catch((e) => setStatus(e.message));
+};
+$("prompt").oninput = $("options").onchange = $("camera").onchange = change;
+$("generate").onclick = generate;
+$("sync").onclick = () => {
+  if (!retry) init();
+  else overview().catch((e) => setStatus(e.message));
+};
+document.addEventListener("shapechange", change);
+document.addEventListener("shotchange", showReference);
+window.addEventListener("focus", () => {
+  if (email && !working && !loading) overview().catch(() => {});
+});
+drawModels();
+void init();
