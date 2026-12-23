@@ -13,7 +13,12 @@ import {
   shot,
   addFile,
   setupTimeline,
+  isBusy,
+  flushRecovery,
+  recoveryList,
+  restoreCopy,
   exportPanel,
+  audioMenu,
 } from "./timeline.js";
 setupTimeline();
 let models = [],
@@ -501,9 +506,7 @@ function result(j) {
         );
       } catch {
         close();
-        toast(
-          "Open the result in your browser, save the file and import it via Assets.",
-        );
+        toast("Open the result in your browser, save the file and use Import.");
       } finally {
         add.disabled = false;
       }
@@ -679,10 +682,241 @@ $("promptNode").onclick = () => $("prompt").focus();
 $("outputNode").onclick = exportPanel;
 $("credits").onclick = $("account").onclick = account;
 $("history").onclick = history;
+const host = window.studioHost;
+let info = { version: "1.3.0-beta.1", phase: "idle" },
+  dismissed = "",
+  notice = "",
+  files = [];
+const activeJob = () => working || !!retry || [...jobs.values()].some(pending);
+function showNotice() {
+  $("updateBar").hidden = !notice;
+  $("updateText").textContent = notice;
+  $("settings").classList.toggle(
+    "notify",
+    ["ready", "manual"].includes(info.phase),
+  );
+}
+function news() {
+  openPanel(
+    "What’s new in " + info.version,
+    note(
+      "Automatic checks find new releases on GitHub. Compatible signed updates download in the background. You choose when to restart.",
+    ),
+    note(
+      "Studio now keeps the last three recovery copies on this computer. Use Save project for a permanent copy.",
+    ),
+    note(
+      "Quick start walks you through your first video. Set audio levels, keep mute settings and split shots without restarting their sound.",
+    ),
+    button(
+      "Show quick start",
+      () => {
+        $("guide").click();
+      },
+      "accent",
+    ),
+    button("Back to editor", close),
+  );
+  host?.seen().catch(() => {});
+}
+async function recover() {
+  try {
+    files = await recoveryList();
+  } catch {
+    close();
+    toast("Unable to read local recovery files.");
+    return;
+  }
+  openPanel(
+    "Recover a project",
+    note(
+      files.length
+        ? "Choose a local copy. You can undo restoring it. Save a separate file to keep your work permanently."
+        : "Your first edit will create a local recovery copy.",
+    ),
+    ...files.map(({ time, bytes }, i) =>
+      button(
+        (i === 0 ? "Latest · " : "") +
+          new Date(time).toLocaleString() +
+          " · " +
+          (bytes / 1048576).toFixed(1) +
+          " MB",
+        () => restoreCopy(time),
+        i === 0 ? "accent" : "",
+      ),
+    ),
+    button("Back to editor", close),
+  );
+}
+function updatePanel() {
+  const messages = {
+    idle: "Ready to check GitHub.",
+    development: "Updates are available in installed Windows and Mac builds.",
+    checking: "Checking GitHub…",
+    current: "You’re up to date.",
+    manual: "Version " + info.target + " is available as a manual download.",
+    downloading:
+      "Downloading " + info.target + " · " + (info.percent || 0) + "%",
+    ready: "Version " + info.target + " is ready to install.",
+    installing: "Saving your timeline and preparing the update…",
+    error:
+      "Couldn’t check or verify the update. Your installed version is unchanged.",
+  };
+  const install = button(
+    "Restart & update",
+    async () => {
+      if (isBusy() || activeJob()) {
+        close();
+        toast(
+          "Finish your export, file transfer or generation first. Check History for pending requests.",
+        );
+        return;
+      }
+      install.disabled = true;
+      const ok = await host.install().catch(() => false);
+      if (!ok) {
+        document.body.inert = false;
+        close();
+        toast(
+          "Update paused. Finish active tasks and make sure the project can be saved.",
+        );
+      }
+    },
+    "accent",
+  );
+  const check = button(
+    "Check for updates",
+    () => {
+      host
+        .check()
+        .then(onStatus)
+        .catch(() => onStatus({ ...info, phase: "error" }));
+    },
+    "accent",
+  );
+  check.disabled = ["checking", "downloading", "installing"].includes(
+    info.phase,
+  );
+  openPanel(
+    "Studio updates",
+    note("Polireum Open Studio · " + info.version),
+    el("p", { id: "updateStatus", role: "status" }, messages[info.phase]),
+    note(
+      "Studio checks at launch and every six hours. Only compatible signed updates can install here. Other releases open on GitHub.",
+    ),
+    ...(info.phase === "ready"
+      ? [
+          note(
+            "Your timeline will be saved locally. Copy any unsent prompts before restarting.",
+          ),
+          install,
+        ]
+      : [check]),
+    ...(info.page ? [link("View release on GitHub ↗", info.page)] : []),
+    button("Remind me later", () => {
+      $("later").click();
+      close();
+    }),
+  );
+}
+function onStatus(state) {
+  info = state;
+  if (["ready", "manual"].includes(state.phase) && dismissed !== state.target) {
+    $("details").textContent = "Review";
+    notice =
+      "Studio " +
+      state.target +
+      (state.phase === "ready" ? " is ready to install" : " is available");
+    $("details").onclick = () => {
+      notice = "";
+      showNotice();
+      updatePanel();
+    };
+  }
+  showNotice();
+  if ($("modal").open && $("updateStatus") && state.phase !== "installing")
+    updatePanel();
+  if (state.phase === "installing" && $("updateStatus"))
+    $("updateStatus").textContent = "Saving and preparing to restart…";
+  if (state.phase === "error" || state.phase === "ready")
+    document.body.inert = false;
+}
+$("later").onclick = () => {
+  notice = "";
+  if (!info.target && !files.length) host?.seen().catch(() => {});
+  dismissed = info.target;
+  showNotice();
+  if (dismissed)
+    setTimeout(
+      () => {
+        dismissed = "";
+        onStatus(info);
+      },
+      60 * 60 * 1000,
+    );
+};
+if (host) {
+  host.onUpdate(onStatus);
+  host.onPrepare(async (updating) => {
+    if (isBusy() || working || (updating && activeJob())) {
+      toast("Finish or cancel the current operation before closing Studio.");
+      return "busy";
+    }
+    document.body.inert = true;
+    try {
+      await flushRecovery();
+      if (isBusy() || (updating && activeJob())) return "busy";
+      return "ok";
+    } catch {
+      return "failed";
+    } finally {
+      if (!updating) document.body.inert = false;
+    }
+  });
+  Promise.all([host.info(), recoveryList().catch(() => [])])
+    .then(([state, copies]) => {
+      info = state;
+      files = copies;
+      if (copies.length) {
+        notice = state.changed
+          ? "Studio " + state.version + " · Continue your last project?"
+          : "Continue your last project?";
+        $("details").textContent = "Recover";
+        $("details").onclick = () => {
+          notice = "";
+          showNotice();
+          recover();
+        };
+      } else if (state.changed) {
+        notice = "See what’s new in Studio " + state.version;
+        $("details").onclick = () => {
+          notice = "";
+          showNotice();
+          news();
+        };
+      }
+      showNotice();
+    })
+    .catch(() => {});
+}
 $("settings").onclick = () =>
   openPanel(
     "Studio settings",
-    note("Polireum Open Studio · 1.2.0-beta.1"),
+    note("Polireum Open Studio · " + info.version),
+    ...(host
+      ? [
+          button("Check for updates", () => {
+            updatePanel();
+            if (!["ready", "installing", "downloading"].includes(info.phase))
+              host
+                .check()
+                .then(onStatus)
+                .catch(() => onStatus({ ...info, phase: "error" }));
+          }),
+          button("Recover a project", recover),
+        ]
+      : []),
+    button("What’s new", news),
     button("Account and credits", account),
     button("Restore example prompt", () => {
       if (!working && !retry) {
@@ -696,10 +930,15 @@ $("settings").onclick = () =>
       "https://github.com/Polireumlabs/polireum-open-studio#code-signing-policy",
     ),
     note(
-      "Space plays or pauses. Double-click a shot to edit it. Save projects from the title bar before leaving.",
+      "Save project keeps a separate copy of your edit. Your account, pending prompts and job history stay out of project files.",
     ),
   );
-$("audio").onclick = () => switchKind("audio");
+$("audio").onclick = () =>
+  audioMenu(() => {
+    close();
+    view(false);
+    switchKind("audio");
+  });
 for (const b of document.querySelectorAll("[data-kind]"))
   b.onclick = () => switchKind(b.dataset.kind);
 $("model").onchange = () => {
@@ -712,6 +951,20 @@ $("sync").onclick = () => {
   if (!retry) init();
   else overview().catch((e) => setStatus(e.message));
 };
+document.addEventListener("projectchange", (event) => {
+  view(false);
+  if (working || retry) return;
+  reference = "";
+  for (const key of Object.keys(prompts)) {
+    if (event.detail?.demo) prompts[key] = samplePrompts[key];
+    else if (prompts[key] === samplePrompts[key]) prompts[key] = "";
+  }
+  if (event.detail?.demo || $("prompt").value === samplePrompts[kind])
+    $("prompt").value = prompts[kind];
+  $("prompt").placeholder = "Describe what you want to create…";
+  showReference();
+  change();
+});
 document.addEventListener("shapechange", change);
 document.addEventListener("shotchange", showReference);
 window.addEventListener("focus", () => {

@@ -933,3 +933,109 @@ body.focus footer {
 #viewer:fullscreen {
   background: #101114;
 }
+
+#guide,
+#tools button {
+  font-size: 0.88rem;
+}
+#tools .box {
+  padding: 0.27rem 0.66rem;
+}
+#tools b {
+  margin-right: 0.4rem;
+}
+#tools button:disabled {
+  opacity: 0.55;
+}
+.wave small {
+  max-width: 85%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.85rem;
+}
+.wave:focus-visible {
+  outline-offset: -2px;
+}
+.wave:not(.filled) canvas {
+  background: #1c2024;
+  border: 1px dashed #4c5359;
+}
+.wave:not(.filled):hover canvas {
+  background: #283235;
+}
+.wave:not(.filled) small {
+  color: #ebf0f1;
+  background: transparent;
+}
+#trackNames [aria-pressed="true"],
+#volume[aria-pressed="true"] {
+  color: var(--acid);
+}
+#preview:has(.empty) {
+  place-items: center;
+}
+.empty {
+  text-align: center;
+  max-width: 28rem;
+  padding: 1rem;
+}
+.empty button {
+  margin: 1rem auto 0;
+}
+#trackNames > div button:first-child {
+  text-overflow: ellipsis;
+}
+#scroll {
+  scrollbar-gutter: stable;
+}
+#content input[type="range"] {
+  accent-color: var(--acid);
+}
+@media (max-width: 1150px) {
+  #tools {
+    gap: 0.35rem;
+  }
+  #tools button {
+    gap: 0.25rem;
+  }
+  #project span {
+    max-width: 15vw;
+  }
+  header {
+    padding: 0 0.7rem;
+  }
+}
+
+#saved {
+  font-size: 0.8rem;
+  color: var(--soft);
+}
+#updateBar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  position: fixed;
+  z-index: 9;
+  bottom: calc(28vh + 0.8rem);
+  right: 1.1rem;
+  max-width: 90vw;
+  border: 1px solid #575a62;
+  border-radius: 10px;
+  background: #1d1f24;
+  padding: 0.6rem 1rem;
+  box-shadow: 0 5px 22px #0009;
+}
+#updateBar .box,
+#settings.notify {
+  color: var(--acid);
+}
+#settings.notify {
+  border: 1px solid var(--acid);
+}
+#content .sub {
+  font-size: 0.95rem;
+}
+#updateStatus {
+  font-size: 1rem;
+  color: var(--acid);
+}

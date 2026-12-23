@@ -56,6 +56,8 @@ export function safeURL(src) {
 }
 const z = (n) => String(Math.floor(n)).padStart(2, "0");
 const fmt = (s) => [z(s / 3600), z((s / 60) % 60), z(s % 60)].join(":");
+const durationLabel = (t) =>
+  Number.isInteger(t) ? fmt(t) : +t.toFixed(2) + " s";
 const sample = () => ({
   name: "The Last Guardian",
   shape: "16:9",
@@ -80,9 +82,6 @@ let project = sample(),
   pos = 12 + 8 / 24,
   undo = [],
   redo = [],
-  muted = [false, false, false],
-  locks = [false, false, false],
-  silent = false,
   snap = true,
   playing = false,
   frame,
@@ -96,11 +95,23 @@ const start = (i) =>
 export const shot = () => project.shots[selected];
 const trackNodes = [null, null],
   levels = new Map();
-let context, output;
+let context, output, mix;
 function audioBus() {
   if (!context) {
     context = new AudioContext();
     output = context.createMediaStreamDestination();
+    // Leave headroom for overlapping clip sound, ambience and score.
+    mix = context.createDynamicsCompressor();
+    mix.threshold.value = -5;
+    mix.knee.value = 3;
+    mix.ratio.value = 16;
+    mix.attack.value = 0.002;
+    mix.release.value = 0.12;
+    const master = context.createGain();
+    master.gain.value = 0.78;
+    mix.connect(master);
+    master.connect(context.destination);
+    master.connect(output);
   }
   if (context.state === "suspended") context.resume().catch(() => {});
 }
@@ -109,8 +120,7 @@ function wire(n) {
   if (connected.has(n)) return;
   audioBus();
   const source = context.createMediaElementSource(n);
-  source.connect(context.destination);
-  source.connect(output);
+  source.connect(mix);
   connected.add(n);
 }
 function scale() {
@@ -133,17 +143,46 @@ function media(c) {
 }
 function paint() {
   $("needle").style.left = (100 * pos) / (length() || 1) + "%";
+  const scroll = $("scroll");
+  if (playing && scroll.scrollWidth > scroll.clientWidth) {
+    const x = $("needle").offsetLeft;
+    if (x < scroll.scrollLeft || x >= scroll.scrollLeft + scroll.clientWidth)
+      scroll.scrollLeft = Math.max(0, x - scroll.clientWidth * 0.15);
+  }
   $("time").textContent =
     fmt(pos) + ":" + z(Math.min(23, Math.floor((pos % 1) * 24 + 0.0001)));
   const a = $("preview");
   if (current !== shot()) {
-    a.querySelector("video")?.pause();
+    const next = shot();
+    // Keep the decoder and its sound running across a split of the same take.
+    const contiguous =
+      playing &&
+      current?.type === "video" &&
+      next?.src === current.src &&
+      Math.abs(current.offset + current.duration - next.offset) < 0.0001;
+    if (!contiguous) a.querySelector("video")?.pause();
     current = shot();
-    a.replaceChildren(
-      ...(current
-        ? [media(current)]
-        : [button("Add a shot", () => $("add").click())]),
-    );
+    if (!contiguous) {
+      a.replaceChildren(
+        current
+          ? media(current)
+          : el(
+              "div",
+              { className: "empty" },
+              el(
+                "strong",
+                {},
+                project.tracks.some(Boolean)
+                  ? "Audio added. Now add a visual."
+                  : "Start your first scene",
+              ),
+              note(
+                "Add a photo or video to play the timeline. Editing local files is free.",
+              ),
+              button("Import photo or video", () => $("add").click(), "accent"),
+            ),
+      );
+    }
     if (!current) a.style.display = "grid";
     else a.style.display = "";
     for (const [i, c] of [...$("shots").children].entries()) {
@@ -155,7 +194,8 @@ function paint() {
   for (const [i, n] of [a.querySelector("video"), ...trackNodes].entries()) {
     if (!n) continue;
     const t = i ? pos : pos - start(selected) + (current.offset || 0);
-    n.muted = silent || muted[i];
+    n.muted = project.silent || project.muted[i];
+    n.volume = project.gains[i];
     if (Number.isFinite(n.duration) && t >= n.duration) {
       n.pause();
       continue;
@@ -204,7 +244,8 @@ function tick() {
 }
 function play() {
   if (playing) return stop();
-  if (!shot()) return;
+  if (!shot()) return toast("Import a photo or video to play the timeline.");
+  if (!$("graph").hidden) $("previewTab").click();
   audioBus();
   if (pos >= length()) seek(0);
   playing = true;
@@ -212,7 +253,79 @@ function play() {
   $("play").replaceChildren(icon("Pause"));
   tick();
 }
+let revision = 0,
+  backedUp = 0,
+  pendingWrite,
+  autoTimer,
+  copying = 0;
+export const isBusy = () => rendering || copying > 0;
+const showSave = (text) => {
+  if ($("saved")) $("saved").textContent = text;
+};
+function changed() {
+  if (!window.studioHost) return;
+  revision++;
+  showSave("Saving…");
+  clearTimeout(autoTimer);
+  autoTimer = setTimeout(() => flushRecovery().catch(() => {}), 1800);
+}
+async function persist() {
+  while (backedUp < revision) {
+    const target = revision;
+    const data = await serialize();
+    const response = await fetch("/api/recovery", {
+      method: "POST",
+      headers: { "x-open-studio": "1", "Content-Type": "application/json" },
+      body: data,
+      signal: AbortSignal.timeout(55000),
+    });
+    if (!response.ok) throw Error("Snapshot not saved");
+    backedUp = target;
+  }
+  showSave("Saved locally");
+}
+export async function flushRecovery() {
+  if (!window.studioHost || backedUp === revision) return;
+  if (!pendingWrite)
+    pendingWrite = persist()
+      .catch((e) => {
+        showSave("Autosave failed");
+        toast(
+          "Check disk space and save a project file. The embedded media limit is 180 MB.",
+        );
+        throw e;
+      })
+      .finally(() => {
+        pendingWrite = null;
+      });
+  await pendingWrite;
+  if (backedUp !== revision) await flushRecovery();
+}
+export async function recoveryList() {
+  const res = await fetch("/api/recovery", {
+    headers: { "x-open-studio": "1" },
+  });
+  if (!res.ok) throw Error();
+  return res.json();
+}
+export async function restoreCopy(time) {
+  if (isBusy()) return;
+  copying++;
+  try {
+    const res = await fetch("/api/recovery/" + time, {
+      headers: { "x-open-studio": "1" },
+    });
+    if (!res.ok) throw Error();
+    await loadProject(await res.blob());
+  } catch {
+    close();
+    toast("Cannot read this recovery copy. Try an earlier one.");
+  } finally {
+    copying--;
+  }
+}
 function commit() {
+  changed();
   stop();
   undo.push({ project: structuredClone(project), pos });
   if (undo.length > 18) undo.shift();
@@ -223,13 +336,14 @@ function restore(from, to) {
   stop();
   to.push({ project, pos });
   const old = from.pop();
+  changed();
   project = old.project;
   pos = old.pos;
   draw();
   document.dispatchEvent(new Event("shapechange"));
 }
 function editable(i = 0) {
-  if (locks[i]) {
+  if (project.locks[i]) {
     toast("Unlock " + tracks[i] + " to edit it.");
     return false;
   }
@@ -281,6 +395,10 @@ function edit() {
       "accent",
     ),
     button("Duplicate", () => {
+      if (project.shots.length >= 500) {
+        close();
+        return toast("A project can hold up to 500 shots.");
+      }
       commit();
       project.shots.splice(selected + 1, 0, { ...c });
       close();
@@ -293,6 +411,8 @@ function split() {
   const c = shot(),
     t = pos - start(selected);
   if (!c || !editable()) return;
+  if (project.shots.length >= 500)
+    return toast("A project can hold up to 500 shots.");
   if (t < 0.1 || c.duration - t < 0.1)
     return toast("Move the playhead inside a shot to split it.");
   commit();
@@ -311,33 +431,24 @@ function waves() {
       ctx = canvas.getContext("2d");
     const peaks = clip && levels.get(clip.src);
     w.replaceChildren(canvas);
-    if (!clip || !peaks)
-      w.append(
-        el(
-          "small",
-          {},
-          clip
-            ? clip.name
-            : project.demo
-              ? "Sample · Add audio"
-              : "+ Add audio",
-        ),
-      );
+    w.classList.toggle("filled", !!clip);
+    const name = clip
+      ? clip.name +
+        " · " +
+        (project.muted[i + 1]
+          ? "Muted"
+          : Math.round(project.gains[i + 1] * 100) + "%")
+      : "+ Add audio" + (project.demo ? " · Silent sample" : "");
+    w.append(el("small", {}, name));
+    w.title = tracks[i + 1] + " · " + name;
     w.onclick = () => audioPanel(i);
+    if (!clip || !peaks) return;
     ctx.fillStyle = i ? "#b9a0d8" : "#76c8ac";
     const width = clip
       ? Math.ceil((1400 * clip.duration) / (length() || 1))
       : 1400;
     for (let k = 0; k < Math.min(width, 1400); k++) {
-      // Decorative sample guides only. Imported tracks use decoded channel peaks.
-      const val = peaks
-        ? peaks[Math.floor((k / width) * peaks.length)]
-        : project.demo && !clip
-          ? (0.13 +
-              0.43 *
-                Math.pow(Math.sin(k * 0.011 + i) * Math.cos(k * 0.057), 2)) *
-            (1 + Math.sin(k * k * 1.26) * 0.8)
-          : 0.018;
+      const val = peaks[Math.floor((k / width) * peaks.length)];
       ctx.fillRect(k, 30 - 28 * val, 1, Math.max(1, 56 * val));
     }
   });
@@ -360,7 +471,22 @@ async function analyze(src) {
 }
 function draw() {
   stop();
-  current = undefined;
+  current = null;
+  for (const key of ["muted", "locks"]) {
+    project[key] = [0, 1, 2].map((i) => project[key]?.[i] === true);
+  }
+  project.gains = [0, 1, 2].map((i) => {
+    const value = project.gains?.[i];
+    return Number.isFinite(value) && value >= 0 && value <= 1 ? value : 1;
+  });
+  project.silent = project.silent === true;
+  project.fit = project.fit === true;
+  $("preview").classList.toggle("contain", project.fit);
+  $("fit").textContent = project.fit ? "Fill" : "Fit";
+  updateVolume();
+  for (const id of ["trim", "cut", "prev", "next", "play"])
+    $(id).disabled = !project.shots.length;
+
   $("title").textContent = project.name;
   $("shape").value = project.shape;
   scale();
@@ -373,7 +499,7 @@ function draw() {
   let drag;
   project.shots.forEach((c, i) => {
     const card = button(
-      el("div", {}, media(c), el("small", {}, fmt(c.duration))),
+      el("div", {}, media(c), el("small", {}, durationLabel(c.duration))),
       () => select(i),
       "shot",
     );
@@ -425,7 +551,7 @@ function draw() {
     ) || Math.ceil(total / 10);
   $("ruler").style.setProperty("--tick", (10 * step) / total + "%");
   for (let t = 0; t < total; t += step) {
-    const n = el("span", {}, fmt(t));
+    const n = el("span", {}, durationLabel(t));
     n.style.left = (t * 100) / total + "%";
     $("ruler").append(n);
   }
@@ -435,21 +561,31 @@ function draw() {
       i ? audioPanel(i - 1) : edit(),
     );
     title.append(name);
-    const mute = button(icon(muted[i] ? "VolumeX" : "Volume2"), () => {
-      muted[i] = !muted[i];
-      draw();
+    const mute = button(icon(project.muted[i] ? "VolumeX" : "Volume2"), () => {
+      project.muted[i] = !project.muted[i];
+      changed();
+      mute.replaceChildren(icon(project.muted[i] ? "VolumeX" : "Volume2"));
+      mute.setAttribute("aria-pressed", String(project.muted[i]));
+      paint();
+      waves();
     });
+    mute.setAttribute("aria-pressed", String(project.muted[i]));
     mute.title = "Mute or unmute " + name;
-    const lock = button(icon(locks[i] ? "Lock" : "LockOpen"), () => {
-      locks[i] = !locks[i];
+    const lock = button(icon(project.locks[i] ? "Lock" : "LockOpen"), () => {
+      project.locks[i] = !project.locks[i];
+      changed();
       draw();
     });
+    lock.setAttribute("aria-pressed", String(project.locks[i]));
     lock.title = "Lock or unlock " + name;
     $("trackNames").append(el("div", {}, title, mute, lock));
     if (i) {
       const c = project.tracks[i - 1];
-      trackNodes[i - 1]?.pause();
-      trackNodes[i - 1] = c ? new Audio(c.src) : null;
+      const player = trackNodes[i - 1];
+      if (player?.src !== c?.src) {
+        player?.pause();
+        trackNodes[i - 1] = c ? new Audio(c.src) : null;
+      }
       if (c) void analyze(c.src);
     }
   });
@@ -477,6 +613,40 @@ function pick(i) {
   field.value = "";
   field.click();
 }
+export function audioMenu(generate) {
+  openPanel(
+    "Audio",
+    note(
+      "Choose a track to add a file or adjust its volume. Both tracks start at the beginning of the video.",
+    ),
+    ...project.tracks.map((c, i) =>
+      button(tracks[i + 1] + " · " + (c?.name || "Add audio"), () => {
+        close();
+        audioPanel(i);
+      }),
+    ),
+    button("Generate audio with Polireum", generate),
+    note(
+      "Importing files is free. AI generation requires sign-in and price approval.",
+    ),
+  );
+}
+function volumeControls(i) {
+  const slider = el("input", {
+    type: "range",
+    min: 0,
+    max: 100,
+    value: Math.round(project.gains[i] * 100),
+  });
+  const desc = el("span", {}, "Volume · " + slider.value + "%");
+  slider.oninput = () => (desc.textContent = "Volume · " + slider.value + "%");
+  slider.onchange = () => {
+    commit();
+    project.gains[i] = Number(slider.value) / 100;
+    draw();
+  };
+  return el("label", {}, desc, slider);
+}
 function audioPanel(i) {
   if (!editable(i + 1)) return;
   const audio = project.tracks[i];
@@ -484,12 +654,14 @@ function audioPanel(i) {
     tracks[i + 1],
     note(
       audio
-        ? audio.name + " · " + fmt(audio.duration)
-        : "Add an audio file to play with the timeline. Sample guides are silent.",
+        ? audio.name + " · " + durationLabel(audio.duration)
+        : "Choose a file from your computer. Playback starts with the first shot and stops at the end of the video.",
     ),
     button(audio ? "Replace audio" : "Import audio", () => pick(i), "accent"),
     ...(audio
       ? [
+          volumeControls(i + 1),
+          button("Done", close),
           button("Remove audio", () => {
             commit();
             project.tracks[i] = null;
@@ -501,7 +673,19 @@ function audioPanel(i) {
   );
 }
 export async function addFile(file, index) {
+  copying++;
+  try {
+    return await importMedia(file, index);
+  } finally {
+    copying--;
+  }
+}
+async function importMedia(file, index) {
   const kind = file.type.split("/")[0];
+  if (index !== undefined && kind !== "audio")
+    throw Error("Select a supported audio file for this track.");
+  if (kind !== "audio" && project.shots.length >= 500)
+    throw Error("A project can hold up to 500 shots.");
   if (
     !["video", "audio", "image"].includes(kind) ||
     file.type.includes("svg") ||
@@ -532,7 +716,7 @@ export async function addFile(file, index) {
         n.currentTime = 1e8;
       });
     }
-    if (!Number.isFinite(n.duration) || n.duration < 0.1)
+    if (!Number.isFinite(n.duration) || n.duration < 0.1 || n.duration > 86400)
       throw Error("Unsupported duration.");
     c.limit = c.duration = n.duration;
   } else {
@@ -541,10 +725,23 @@ export async function addFile(file, index) {
     await img.decode();
   }
   if (kind === "audio") {
-    const j = index ?? (project.tracks[0] ? 1 : 0);
+    const j =
+      index ??
+      project.tracks.findIndex((track, i) => !track && !project.locks[i + 1]);
+    if (j < 0) {
+      URL.revokeObjectURL(c.src);
+      close();
+      toast(
+        "No free audio track. Select an audio lane to replace its file or unlock an empty track.",
+      );
+      return;
+    }
     if (!editable(j + 1)) return;
     commit();
     project.tracks[j] = c;
+    project.muted[j + 1] = false;
+    project.gains[j + 1] = 1;
+    pos = 0;
   } else {
     if (!editable()) return;
     commit();
@@ -552,12 +749,13 @@ export async function addFile(file, index) {
     project.shots.push(c);
   }
   close();
+  $("previewTab").click();
   draw();
   $("shots").children[selected]?.scrollIntoView({ block: "nearest" });
 }
 async function files(list) {
   try {
-    for (const f of list) await addFile(f, importing);
+    for (const f of Array.from(list)) await addFile(f, importing);
   } catch (e) {
     close();
     toast(e.message);
@@ -602,9 +800,11 @@ function reset(demo) {
         tracks: [null, null],
       };
   pos = demo ? 12.3334 : 0;
-  locks = [false, false, false];
   close();
   draw();
+  document.dispatchEvent(
+    new CustomEvent("projectchange", { detail: { demo } }),
+  );
 }
 function toData(blob) {
   return new Promise((ok, bad) => {
@@ -614,28 +814,57 @@ function toData(blob) {
     r.readAsDataURL(blob);
   });
 }
-async function store() {
-  const data = structuredClone(project);
+async function serialize() {
+  // Only include editable media and timeline state, never session or generator data.
+  const { name, shape, shots, tracks, muted, locks, gains, silent, fit, demo } =
+    project;
+  const copy = (c) =>
+    c && {
+      name: c.name,
+      type: c.type,
+      src: c.src,
+      duration: c.duration,
+      offset: c.offset,
+      ...(Number.isFinite(c.limit) ? { limit: c.limit } : {}),
+    };
+  const data = structuredClone({
+    name,
+    shape,
+    shots: shots.map(copy),
+    tracks: tracks.map(copy),
+    muted,
+    locks,
+    gains,
+    silent,
+    fit,
+    demo: demo === true,
+  });
   let bytes = 0;
+  for (const c of [...data.shots, ...data.tracks].filter(Boolean))
+    if (c.src.startsWith("blob:")) {
+      const b = await (await fetch(c.src)).blob();
+      bytes += b.size;
+      if (bytes > 180 * 1024 * 1024) throw Error();
+      c.src = await toData(b);
+    }
+  const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+  if (blob.size > 255 * 1024 * 1024) throw Error("Project too large");
+  return blob;
+}
+async function store() {
+  copying++;
   try {
-    for (const c of [...data.shots, ...data.tracks].filter(Boolean))
-      if (c.src.startsWith("blob:")) {
-        const b = await (await fetch(c.src)).blob();
-        bytes += b.size;
-        if (bytes > 180 * 1024 * 1024) throw Error();
-        c.src = await toData(b);
-      }
-    save(
-      new Blob([JSON.stringify(data)], { type: "application/json" }),
-      "Studio.polireum",
-    );
+    save(await serialize(), "Studio.polireum");
     close();
   } catch {
     close();
     toast("Project files support up to 180 MB of embedded media.");
+  } finally {
+    copying--;
   }
 }
 async function loadProject(file) {
+  copying++;
   try {
     if (file.size > 255 * 1024 * 1024) throw Error();
     const data = JSON.parse(await file.text());
@@ -648,6 +877,7 @@ async function loadProject(file) {
       data.tracks.length !== 2
     )
       throw Error();
+    const mediaByData = new Map();
     for (const [i, c] of [...data.shots, ...data.tracks].entries()) {
       const audio = i >= data.shots.length;
       if (audio && c === null) continue;
@@ -670,16 +900,25 @@ async function loadProject(file) {
         !c.src.startsWith("data:" + c.type + "/")
       )
         throw Error();
-      c.src = URL.createObjectURL(await (await fetch(c.src)).blob());
+      // Split pieces of one source share a decoder on continuous playback.
+      if (!mediaByData.has(c.src))
+        mediaByData.set(
+          c.src,
+          URL.createObjectURL(await (await fetch(c.src)).blob()),
+        );
+      c.src = mediaByData.get(c.src);
     }
     commit();
     project = data;
     pos = 0;
     close();
     draw();
+    document.dispatchEvent(new Event("projectchange"));
   } catch {
     close();
     toast("Unable to open this project. Choose a Studio project file.");
+  } finally {
+    copying--;
   }
 }
 function drawMedia(canvas, n) {
@@ -710,8 +949,10 @@ function canvasForExport() {
     height: 2 * Math.round((h * scale) / 2),
   });
 }
-async function record() {
+async function record(retry = false) {
   if (!shot() || rendering) return;
+  await flushRecovery().catch(() => {});
+  if (rendering || !$("modal").open) return;
   stop();
   audioBus();
   const old = pos;
@@ -720,7 +961,7 @@ async function record() {
   const audio = output.stream.getAudioTracks()[0];
   if (
     audio &&
-    !silent &&
+    !project.silent &&
     (project.tracks.some(Boolean) ||
       project.shots.some((c) => c.type === "video"))
   )
@@ -734,12 +975,16 @@ async function record() {
     silence.start();
   }
   const recorder = new MediaRecorder(stream, {
-      mimeType: "video/webm",
+      mimeType:
+        retry && MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
+          ? "video/webm;codecs=vp8,opus"
+          : "video/webm",
       videoBitsPerSecond: 5500000,
     }),
     parts = [];
   const progress = el("progress", { max: length(), value: 0 });
-  let cancel = false;
+  let cancel = false,
+    failed = false;
   openPanel(
     "Exporting WebM",
     note("Keep Studio in front during real-time export."),
@@ -760,14 +1005,26 @@ async function record() {
     stop();
     seek(old);
     rendering = false;
+    if (!cancel && (failed || !parts.length) && !retry) {
+      // Some systems lose their encoder during capture. Start over once,
+      // keeping the modal open and discarding incomplete chunks.
+      toast("Recording paused. Retrying export from the start…");
+      record(true).catch(exportFailed);
+      return;
+    }
     $("close").disabled = false;
     close();
-    if (!cancel && parts.length)
-      save(new Blob(parts, { type: "video/webm" }), "Studio.webm");
-    else toast("Export stopped.");
+    if (cancel) toast("Export stopped.");
+    else if (failed || !parts.length)
+      toast("Recording failed. Your project is safe. Try exporting again.");
+    else save(new Blob(parts, { type: "video/webm" }), "Studio.webm");
   };
-  recorder.onerror = () => {
-    cancel = true;
+  recorder.onerror = (event) => {
+    failed = true;
+    console.error(
+      "WebM recording failed",
+      event.error?.name || "Encoder error",
+    );
   };
   seek(0);
   const first = $("preview").firstElementChild;
@@ -777,10 +1034,44 @@ async function record() {
       new Promise((ok) => (first.onloadeddata = ok)),
       new Promise((ok) => setTimeout(ok, 5000)),
     ]);
+  // Wait for the source before starting the recorder clock, especially after seeking.
+  const sources = [first, ...trackNodes].filter(
+    (n) => n && n.tagName !== "IMG",
+  );
+  await Promise.all(
+    sources.map(async (n) => {
+      if (n.readyState >= 2 && !n.seeking) return;
+      await new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          n.removeEventListener("loadeddata", done);
+          n.removeEventListener("seeked", done);
+          resolve();
+        };
+        const timer = setTimeout(done, 3500);
+        n.addEventListener("loadeddata", done);
+        n.addEventListener("seeked", done);
+      });
+    }),
+  );
+  if (!cancel && stream.getAudioTracks().length) {
+    await Promise.race([
+      context.resume(),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+    if (context.state !== "running") {
+      silence?.stop();
+      silence?.disconnect();
+      stream.getVideoTracks()[0].stop();
+      throw Error("Audio unavailable");
+    }
+  }
+  drawMedia(canvas, first);
+  await new Promise((resolve) => requestAnimationFrame(resolve));
   recorder.start(1000);
   play();
   const paintFrame = () => {
-    if (cancel || !playing) {
+    if (cancel || failed || !playing) {
       if (recorder.state !== "inactive") recorder.stop();
       return;
     }
@@ -790,22 +1081,41 @@ async function record() {
   };
   paintFrame();
 }
+function exportFailed() {
+  rendering = false;
+  $("close").disabled = false;
+  close();
+  toast("Video export unavailable on this device.");
+}
 export function exportPanel() {
   openPanel(
     "Export",
-    note(project.name + " · " + fmt(length()) + " · " + project.shape),
+    note(project.name + " · " + length().toFixed(2) + " s · " + project.shape),
+    !shot()
+      ? note("Add a photo or video to export your timeline.")
+      : project.silent
+        ? note(
+            "Sound is off. This export will be silent. Unmute the speaker under the preview to include sound.",
+          )
+        : note(
+            "Sound included · " +
+              (tracks
+                .filter(
+                  (_, i) =>
+                    !project.muted[i] &&
+                    project.gains[i] &&
+                    (i
+                      ? project.tracks[i - 1]
+                      : project.shots.some((c) => c.type === "video")),
+                )
+                .join(", ") || "None"),
+          ),
     ...(!shot()
       ? []
       : [
           button(
             "Export timeline · WebM",
-            () =>
-              record().catch(() => {
-                rendering = false;
-                $("close").disabled = false;
-                close();
-                toast("Video export unavailable on this device.");
-              }),
+            () => record().catch(exportFailed),
             "accent",
           ),
           button("Save current frame · PNG", () => {
@@ -819,11 +1129,56 @@ export function exportPanel() {
         ]),
     button("Save editable project", store),
     note(
-      "Video renders in real time at up to 1280 pixels on the long edge. Sample audio guides are silent. Unmute imported tracks to include them.",
+      "Keep Studio visible during export. The video renders in real time at up to 1280 pixels on the long edge. Video clips include their original sound if available.",
     ),
   );
 }
+function updateVolume() {
+  $("volume").replaceChildren(icon(project.silent ? "VolumeX" : "Volume2"));
+  $("volume").setAttribute("aria-pressed", String(project.silent));
+  $("volume").title = project.silent
+    ? "Unmute preview and export"
+    : "Mute preview and export";
+}
+function guide() {
+  openPanel(
+    "Your first video",
+    note(
+      "1. Choose New project to clear the example, then Import a photo or video. You can also try editing the silent sample.",
+    ),
+    note(
+      "2. Drag shots in the storyboard to reorder. Click the time ruler and choose Split, or double-click a shot to change its duration.",
+    ),
+    note(
+      "3. Click Add audio to import sound. Press Space to play or pause. Muted tracks stay silent in your export.",
+    ),
+    note(
+      "4. Save project to edit later. Choose Export for a finished WebM video. Keep Studio open until it finishes.",
+    ),
+    note(
+      "Local editing is free. To create with AI, sign in, choose a model, write a prompt and review the price before generating.",
+    ),
+    button("New empty project", () => reset(false), "accent"),
+    button("Back to editor", close),
+  );
+}
 export function setupTimeline() {
+  $("guide").onclick = guide;
+  $("save").onclick = () => {
+    stop();
+    store();
+  };
+  $("begin").onclick = () => {
+    openPanel(
+      "New project",
+      note(
+        "Save your current project first if you want to keep it. You can also undo this step.",
+      ),
+      button("New empty project", () => reset(false), "accent"),
+      button("Save current project", store),
+      button("Cancel", close),
+    );
+  };
   document
     .querySelectorAll("[data-i]")
     .forEach((i) => i.replaceWith(icon(i.dataset.i)));
@@ -849,9 +1204,10 @@ export function setupTimeline() {
   $("undo").onclick = () => restore(undo, redo);
   $("redo").onclick = () => restore(redo, undo);
   $("volume").onclick = () => {
-    silent = !silent;
+    project.silent = !project.silent;
+    changed();
     paint();
-    $("volume").replaceChildren(icon(silent ? "VolumeX" : "Volume2"));
+    updateVolume();
   };
   $("expand").onclick = () => {
     document.body.classList.toggle("focus");
@@ -874,9 +1230,9 @@ export function setupTimeline() {
     document.dispatchEvent(new Event("shapechange"));
   };
   $("fit").onclick = () => {
-    $("fit").textContent = $("preview").classList.toggle("contain")
-      ? "Fill"
-      : "Fit";
+    project.fit = $("preview").classList.toggle("contain");
+    changed();
+    $("fit").textContent = project.fit ? "Fill" : "Fit";
   };
   $("zoom").oninput = () => {
     $("lanes").style.width = +$("zoom").value * 100 + "%";
@@ -908,7 +1264,12 @@ export function setupTimeline() {
     }
     if (e.key === "ArrowLeft") select(selected - 1);
     if (e.key === "ArrowRight") select(selected + 1);
-    if ((e.metaKey || e.ctrlKey) && e.key === "z") $("undo").click();
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z")
+      $(e.shiftKey ? "redo" : "undo").click();
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      $("save").click();
+    }
   });
   new ResizeObserver(scale).observe($("stage"));
   draw();

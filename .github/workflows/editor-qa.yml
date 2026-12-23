@@ -1,0 +1,39 @@
+name: Editor QA
+on:
+  push:
+    branches: ['qa/timeline-audio']
+    paths: ['.github/workflows/editor-qa.yml', 'integration.cjs', 'public/**']
+permissions:
+  contents: read
+jobs:
+  editor:
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: Test Windows editor with a local system sound
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sound = Get-ChildItem "$env:WINDIR\Media" -Filter '*.wav' | Where-Object { $_.Length -gt 30000 -and $_.Length -lt 500000 -and $_.Name -match 'notify|ding|chord|error|alert|exclamation' } | Select-Object -First 1
+          if (!$sound) { throw "Runner has no suitable WAV file" }
+          $env:STUDIO_TEST_WAV = $sound.FullName
+          npx --no-install electron integration.cjs
+      - name: Test Mac editor with a local system sound
+        if: runner.os == 'macOS'
+        run: |
+          export STUDIO_TEST_WAV="$RUNNER_TEMP/fixture.wav"
+          afconvert -f WAVE -d LEI16 /System/Library/Sounds/Glass.aiff "$STUDIO_TEST_WAV"
+          npx --no-install electron integration.cjs

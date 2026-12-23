@@ -1,5 +1,6 @@
 const {
   app,
+  ipcMain,
   BrowserWindow,
   dialog,
   Menu,
@@ -41,7 +42,10 @@ async function start() {
   // A private random port lets the CLI and desktop run at the same time.
   const token = randomBytes(32).toString("hex");
   const { accountClient } = await import("./account.mjs");
+  const { recoveryStore } = await import("./recovery.mjs");
+  const root = app.getPath("userData");
   server = createServer({
+    recovery: smoke ? undefined : recoveryStore(path.join(root, "Recovery")),
     token,
     account: accountClient({ vault: sessionVault(), offline: smoke }),
   });
@@ -74,6 +78,7 @@ async function start() {
     autoHideMenuBar: true,
     webPreferences: {
       partition: "studio-" + randomBytes(12).toString("hex"),
+      preload: smoke ? undefined : path.join(__dirname, "preload.cjs"),
       devTools: false,
       sandbox: true,
       contextIsolation: true,
@@ -98,9 +103,14 @@ async function start() {
     }
     done({ requestHeaders: headers });
   });
+  let downloads = 0;
   wc.session.on("will-download", (event, item, from) => {
     if (from !== wc || !item.getURL().startsWith("blob:" + home))
       event.preventDefault();
+    else {
+      downloads++;
+      item.once("done", () => downloads--);
+    }
   });
   wc.on("will-navigate", (e) => e.preventDefault());
   wc.on("will-redirect", (e) => e.preventDefault());
@@ -136,8 +146,128 @@ async function start() {
         window: win,
       });
   });
+  if (!smoke) {
+    const { createUpdates } = require("./updates.cjs");
+    const version = app.getVersion();
+    const marker = path.join(root, "last-version.txt");
+    const last = await readFile(marker, "utf8").catch(() => "");
+    let approved = false,
+      closing = false,
+      prepared;
+    const allowed = (e) =>
+      e.sender === wc &&
+      e.senderFrame === wc.mainFrame &&
+      e.senderFrame.url === home;
+    function handle(name, fn) {
+      ipcMain.handle("studio:" + name, (e) => {
+        if (!allowed(e)) throw Error("Invalid window");
+        return fn();
+      });
+    }
+    const updates = createUpdates({
+      version,
+      enabled: app.isPackaged,
+      notify: (state) => {
+        if (state.phase === "error") {
+          approved = false;
+          closing = false;
+        }
+        if (!wc.isDestroyed()) wc.send("studio:state", state);
+      },
+    });
+    handle("info", () => ({ ...updates.status(), changed: last !== version }));
+    handle("seen", () => writeFile(marker, version, { mode: 0o600 }));
+    handle("check", () => updates.check());
+    ipcMain.on("studio:prepared", (e, id, result) => {
+      if (allowed(e) && prepared?.id === id) prepared.resolve(result);
+    });
+    async function prepare(updating) {
+      if (downloads || wc.isDestroyed()) return false;
+      const outcome = await new Promise((resolve) => {
+        const id = randomBytes(16).toString("hex");
+        const timer = setTimeout(() => resolve("failed"), 60000);
+        prepared = {
+          id,
+          resolve: (value) => {
+            clearTimeout(timer);
+            resolve(value);
+          },
+        };
+        wc.send("studio:prepare", id, updating);
+      });
+      prepared = null;
+      if (outcome === "ok" && !downloads) return true;
+      if (updating) return false;
+      if (outcome === "busy") return false;
+      const choice = await dialog.showMessageBox(win, {
+        type: "warning",
+        message: "Studio could not save the latest recovery copy.",
+        detail:
+          "Return to the project to save it, or quit and lose any unsaved changes.",
+        buttons: ["Keep editing", "Quit without saving"],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      return choice.response === 1;
+    }
+    handle("install", async () => {
+      if (closing || downloads) return false;
+      closing = true;
+      const ok = await updates.install(async () => {
+        approved = await prepare(true);
+        return approved;
+      });
+      if (!ok) {
+        approved = false;
+        closing = false;
+      }
+      return ok;
+    });
+    win.on("close", (e) => {
+      if (approved || wc.isCrashed()) return;
+      e.preventDefault();
+      if (closing) return;
+      if (downloads) {
+        dialog.showMessageBox(win, {
+          message: "Finish saving your file before closing Studio.",
+        });
+        return;
+      }
+      closing = true;
+      prepare(false)
+        .then((ok) => {
+          if (ok) {
+            approved = true;
+            win.close();
+          } else closing = false;
+        })
+        .catch(() => {
+          closing = false;
+        });
+    });
+    if (app.isPackaged) {
+      wc.once("did-finish-load", () => {
+        setTimeout(() => updates.check(), 6000).unref();
+        setInterval(() => updates.check(), 6 * 60 * 60 * 1000).unref();
+      });
+    }
+  }
   await win.loadURL(home);
   if (smoke) {
+    if (app.isPackaged) {
+      const config = await readFile(
+        path.join(process.resourcesPath, "app-update.yml"),
+        "utf8",
+      );
+      if (
+        !config.includes("polireum-open-studio") ||
+        (process.platform === "win32" &&
+          !config.includes("SignPath Foundation"))
+      )
+        throw Error("Missing updater configuration");
+      require("electron-updater");
+      require("./updates.cjs");
+    }
     const ok = await wc.executeJavaScript(
       `!!(document.querySelector('#account') && document.querySelectorAll('.shot').length===5 && document.querySelectorAll('[data-kind]').length===3 && !document.querySelector('#key') && document.querySelector('#preview img')?.naturalWidth)`,
     );
@@ -152,7 +282,7 @@ else {
     if (win && !win.isDestroyed()) win.focus();
   });
   app.on("window-all-closed", () => app.quit());
-  app.on("before-quit", () => server?.close());
+  app.on("will-quit", () => server?.close());
   app
     .whenReady()
     .then(start)

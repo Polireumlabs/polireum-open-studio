@@ -2,7 +2,10 @@
 const { app, BrowserWindow } = require("electron"),
   { once } = require("node:events"),
   assert = require("node:assert/strict");
+// CI Macs have no reliable GPU. Exercise Chromium’s software recorder.
 app.disableHardwareAcceleration();
+app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app
   .whenReady()
   .then(async () => {
@@ -70,17 +73,25 @@ app
     }).listen(0, "127.0.0.1");
     await once(s, "listening");
     const win = new BrowserWindow({
-      show: false,
+      show: !!process.env.STUDIO_TEST_WAV,
       width: 1586,
       height: 992,
       useContentSize: true,
       webPreferences: {
-        offscreen: true,
+        offscreen: !process.env.STUDIO_TEST_WAV,
         sandbox: true,
         backgroundThrottling: false,
       },
     });
     const wc = win.webContents;
+    if (process.env.STUDIO_TEST_WAV) {
+      win.show();
+      win.focus();
+    }
+    wc.on("console-message", (_e, details) => {
+      if (details.level === "error")
+        console.log("Editor error", details.message?.slice(0, 150));
+    });
     wc.session.webRequest.onBeforeSendHeaders((d, cb) =>
       cb({
         requestHeaders: { ...d.requestHeaders, "x-studio-session": "unit" },
@@ -89,7 +100,7 @@ app
     await win.loadURL("http://127.0.0.1:" + s.address().port + "/");
     const js = (x) => wc.executeJavaScript(x, true);
     const wait = async (x) => {
-      for (let i = 0; i < 80; i++) {
+      for (let i = 0; i < 280; i++) {
         if (await js(x)) return;
         await new Promise((ok) => setTimeout(ok, 75));
       }
@@ -155,6 +166,146 @@ app
     console.log(
       "Offline sign-in, balance, price invalidation, spend approval, retry, timeline and logout passed.",
     );
+    await click("guide");
+    await js("document.querySelector('#content .accent').click()");
+    assert.equal(await js("document.querySelectorAll('.shot').length"), 0);
+    assert.equal(await js("!!document.querySelector('#preview .empty')"), true);
+    await js(`(async()=>{
+      const {addFile}=await import('/timeline.js');
+      const photo=await (await fetch('/scene1.webp')).blob();
+      await addFile(new File([photo],'Test.webp',{type:'image/webp'}));
+      document.querySelector('#trim').click();
+      document.querySelector('#content input[type=number]').value='2.4';
+      document.querySelector('#content .accent').click();
+      document.querySelector('#trackNames > div:nth-of-type(3) button:nth-child(2)').click();
+    })()`);
+    assert.equal(await js("document.querySelectorAll('.shot').length"), 1);
+    assert.equal(
+      await js(
+        "document.querySelector('#trackNames > div:nth-of-type(3) button:nth-child(2)').getAttribute('aria-pressed')",
+      ),
+      "true",
+    );
+    await click("begin");
+    await js("document.querySelector('#content .accent').click()");
+    assert.equal(
+      await js(
+        "document.querySelector('#trackNames > div:nth-of-type(3) button:nth-child(2)').getAttribute('aria-pressed')",
+      ),
+      "false",
+    );
+    await click("undo");
+    assert.equal(
+      await js(
+        "document.querySelector('#trackNames > div:nth-of-type(3) button:nth-child(2)').getAttribute('aria-pressed')",
+      ),
+      "true",
+    );
+    console.log(
+      "Quick start, local image, duration, empty timeline and scoped mute passed.",
+    );
+    // Use an existing, non-musical sound fixture. Nothing is uploaded or retained.
+    if (process.env.STUDIO_TEST_WAV) {
+      const bytes = require("node:fs").readFileSync(
+        process.env.STUDIO_TEST_WAV,
+      );
+      assert.ok(bytes.length < 3000000);
+      await js(`(async()=>{
+        const {addFile}=await import('/timeline.js');
+        const bytes=Uint8Array.from(atob('${bytes.toString("base64")}'),ch=>ch.charCodeAt(0));
+        for(const name of ['First','Second','Extra'])
+          await addFile(new File([bytes], name+'.wav',{type:'audio/wav'}));
+        const waves=[...document.querySelectorAll('.wave')];
+        if(!waves[0].textContent.includes('First.wav')||!waves[1].textContent.includes('Second.wav'))
+          throw Error('Existing audio overwritten');
+        waves[0].click();
+        const level=document.querySelector('#content input[type=range]');
+        level.value='65';level.dispatchEvent(new Event('change'));
+        document.querySelector('#close').click();
+        document.querySelector('#trackNames > div:nth-of-type(3) button:nth-child(2)').click();
+        // Intercept only the save click, then analyze the actual MediaRecorder output.
+        HTMLAnchorElement.prototype.click=async function(){
+          try {
+            const file=await (await fetch(this.href)).blob();
+            if(this.download.endsWith('.polireum')){
+              const data=JSON.parse(await file.text());
+              window.savedCheck=[data.gains[1],data.muted[2],data.tracks[1].name];
+            } else if(this.download.endsWith('.webm')){
+              window.decodeInfo={bytes:file.size};
+              setTimeout(()=>{if(!window.mediaCheck)window.mediaCheck={...window.decodeInfo,error:"Audio decode timeout"}},12000);
+              const ctx=new OfflineAudioContext(2,1,48000);
+              const decoded=await ctx.decodeAudioData(await file.arrayBuffer());
+              let peak=0;
+              for (const value of decoded.getChannelData(0)) peak=Math.max(peak,Math.abs(value));
+              const v=document.createElement("video");
+              v.muted=true;
+              document.body.append(v);
+              window.decodeInfo={bytes:file.size,peak,duration:decoded.duration};
+              setTimeout(()=>{ if (!window.mediaCheck) window.mediaCheck={...window.decodeInfo,readyState:v.readyState,width:v.videoWidth,error:"Frame timeout"} },6000);
+              await new Promise((resolve,reject)=>{
+                v.onloadeddata=resolve;
+                v.onerror=()=>reject(Error("Export has no decodable video"));
+                v.src=this.href;
+                v.preload="auto";
+                v.play().catch(reject);
+              });
+              v.pause();
+              const frame=document.createElement("canvas");
+              frame.width=32;frame.height=18;
+              const pixels=frame.getContext("2d");
+              pixels.drawImage(v,0,0,32,18);
+              const red=pixels.getImageData(0,0,32,18).data.filter((_,i)=>i%4===0);
+              const contrast=Math.max(...red)-Math.min(...red);
+              window.mediaCheck={bytes:file.size,peak,duration:decoded.duration,width:v.videoWidth,height:v.videoHeight,contrast};
+              v.remove();
+            }
+          } catch(err){window.mediaCheck={...window.decodeInfo,error:err.message}}
+        };
+      })()`);
+      await click("save");
+      await wait("!!window.savedCheck");
+      assert.deepEqual(await js("window.savedCheck"), [
+        0.65,
+        true,
+        "Second.wav",
+      ]);
+      if (process.env.STUDIO_SIMULATE_FAILURE)
+        await js(`
+        window.attempts=0;
+        const startRecording=MediaRecorder.prototype.start;
+        MediaRecorder.prototype.start=function(...args){
+          startRecording.call(this,...args);
+          if(++window.attempts===1) setTimeout(()=>this.dispatchEvent(new Event('error')),320)
+        };true
+      `);
+      await click("export");
+      await js("document.querySelector('#content .accent').click()");
+      try {
+        await wait("!!window.mediaCheck");
+      } catch (e) {
+        console.error(
+          await js(
+            "({status:document.querySelector('#toast').textContent,modal:document.querySelector('#heading').textContent,progress:document.querySelector('progress')?.value,decode:window.decodeInfo})",
+          ),
+        );
+        throw e;
+      }
+      const result = await js("window.mediaCheck");
+      if (process.env.STUDIO_SIMULATE_FAILURE)
+        assert.equal(await js("window.attempts"), 2);
+      console.log("WebM audio analysis", result);
+      assert.ok(
+        result.bytes > 1000 &&
+          result.peak > 0.0001 &&
+          result.width === 1280 &&
+          result.height === 720 &&
+          result.contrast > 30 &&
+          Math.abs(result.duration - 2.4) < 0.125,
+      );
+      console.log(
+        "Two tracks, overflow guard, volume, mute, project file and audible WebM passed.",
+      );
+    }
     s.close();
     app.exit(0);
   })
