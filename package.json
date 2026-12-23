@@ -44,7 +44,9 @@
     "win": {
       "target": "nsis",
       "artifactName": "Polireum-Open-Studio-Windows.exe",
-      "publisherName": "SignPath Foundation"
+      "signtoolOptions": {
+        "publisherName": "SignPath Foundation"
+      }
     },
     "nsis": {
       "oneClick": true,
