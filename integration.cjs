@@ -155,6 +155,103 @@ app
     console.log(
       "Offline sign-in, balance, price invalidation, spend approval, retry, timeline and logout passed.",
     );
+    await click("guide");
+    await js("document.querySelector('#content .accent').click()");
+    assert.equal(await js("document.querySelectorAll('.shot').length"), 0);
+    assert.equal(await js("!!document.querySelector('#preview .empty')"), true);
+    await js(`(async()=>{
+      const {addFile}=await import('/timeline.js');
+      const photo=await (await fetch('/scene1.webp')).blob();
+      await addFile(new File([photo],'Test.webp',{type:'image/webp'}));
+      document.querySelector('#trim').click();
+      document.querySelector('#content input[type=number]').value='2.4';
+      document.querySelector('#content .accent').click();
+      document.querySelector('#trackNames > div:nth-of-type(3) button:nth-child(2)').click();
+    })()`);
+    assert.equal(await js("document.querySelectorAll('.shot').length"), 1);
+    assert.equal(
+      await js(
+        "document.querySelector('#trackNames > div:nth-of-type(3) button:nth-child(2)').getAttribute('aria-pressed')",
+      ),
+      "true",
+    );
+    await click("begin");
+    await js("document.querySelector('#content .accent').click()");
+    assert.equal(
+      await js(
+        "document.querySelector('#trackNames > div:nth-of-type(3) button:nth-child(2)').getAttribute('aria-pressed')",
+      ),
+      "false",
+    );
+    await click("undo");
+    assert.equal(
+      await js(
+        "document.querySelector('#trackNames > div:nth-of-type(3) button:nth-child(2)').getAttribute('aria-pressed')",
+      ),
+      "true",
+    );
+    console.log(
+      "Quick start, local image, duration, empty timeline and scoped mute passed.",
+    );
+    // Use an existing, non-musical sound fixture. Nothing is uploaded or retained.
+    if (process.env.STUDIO_TEST_WAV) {
+      const bytes = require("node:fs").readFileSync(
+        process.env.STUDIO_TEST_WAV,
+      );
+      assert.ok(bytes.length < 3000000);
+      await js(`(async()=>{
+        const {addFile}=await import('/timeline.js');
+        const bytes=Uint8Array.from(atob('${bytes.toString("base64")}'),ch=>ch.charCodeAt(0));
+        for(const name of ['First','Second','Extra'])
+          await addFile(new File([bytes], name+'.wav',{type:'audio/wav'}));
+        const waves=[...document.querySelectorAll('.wave')];
+        if(!waves[0].textContent.includes('First.wav')||!waves[1].textContent.includes('Second.wav'))
+          throw Error('Existing audio overwritten');
+        waves[0].click();
+        const level=document.querySelector('#content input[type=range]');
+        level.value='65';level.dispatchEvent(new Event('change'));
+        document.querySelector('#close').click();
+        document.querySelector('#trackNames > div:nth-of-type(3) button:nth-child(2)').click();
+        // Intercept only the save click, then analyze the actual MediaRecorder output.
+        HTMLAnchorElement.prototype.click=async function(){
+          try {
+            const file=await (await fetch(this.href)).blob();
+            if(this.download.endsWith('.polireum')){
+              const data=JSON.parse(await file.text());
+              window.savedCheck=[data.gains[1],data.muted[2],data.tracks[1].name];
+            } else if(this.download.endsWith('.webm')){
+              const ctx=new AudioContext();
+              const decoded=await ctx.decodeAudioData(await file.arrayBuffer());
+              let peak=0;
+              for (const value of decoded.getChannelData(0)) peak=Math.max(peak,Math.abs(value));
+              window.mediaCheck={bytes:file.size,peak,duration:decoded.duration};
+              await ctx.close();
+            }
+          } catch(err){window.mediaCheck={error:err.message}}
+        };
+      })()`);
+      await click("save");
+      await wait("!!window.savedCheck");
+      assert.deepEqual(await js("window.savedCheck"), [
+        0.65,
+        true,
+        "Second.wav",
+      ]);
+      await click("export");
+      await js("document.querySelector('#content .accent').click()");
+      await wait("!!window.mediaCheck");
+      const result = await js("window.mediaCheck");
+      console.log("WebM audio analysis", result);
+      assert.ok(
+        result.bytes > 1000 &&
+          result.peak > 0.0001 &&
+          result.duration > 1.75 &&
+          result.duration < 3.2,
+      );
+      console.log(
+        "Two tracks, overflow guard, volume, mute, project file and audible WebM passed.",
+      );
+    }
     s.close();
     app.exit(0);
   })

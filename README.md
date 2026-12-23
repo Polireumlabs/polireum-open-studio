@@ -13,7 +13,18 @@ Windows is unsigned. Mac has an ad hoc signature and is not notarized. If instal
 
 If you used the previous beta's Remember key option, use Disconnect & forget key there before upgrading. This release does not read the old key file. You can revoke an unused key from the website.
 
-## Use Studio
+## Try the editor on this QA branch
+
+The download links above still point to the published beta. Run this branch from source to try the changes.
+
+1. Click **Quick start** or **New project**. Select **Import** to add a photo or video. No account or credits are needed for local editing.
+2. Drag shots in the storyboard to reorder them. Double-click a shot to set its duration. Click the ruler, then **Split**. Press Space to play or pause.
+3. Click **Add audio** to import a file. Each of the two audio tracks starts at the beginning of the video. Select a track to set its volume or replace its file. The sample is silent.
+4. Click **Save project** before quitting. Open the project title to reopen a saved file. Check the sound summary under **Export** before saving your WebM. Keep the editor in front during real-time export and check playback before sharing.
+
+Run `npx electron integration.cjs` with `STUDIO_TEST_WAV` set to a path to a short, audible WAV file under 3 MB to test audio export. The test decodes the exported WebM and checks the signal and duration locally.
+
+## Use the published beta
 
 1. Explore the silent sample storyboard. Open the project title to start a new project, save a file or reopen one. Save before quitting. There is no automatic project sync or autosave.
 2. Choose **Sign in**. Enter the email you use at Polireum.dev and the code in your inbox. Verifying a new address creates a new account. On a private Windows or Mac computer, you may select **Remember me**. Use the account menu to refresh your balance, open the web credit store or sign out.
