@@ -2,7 +2,8 @@
 const { app, BrowserWindow } = require("electron"),
   { once } = require("node:events"),
   assert = require("node:assert/strict");
-if (!process.env.STUDIO_TEST_WAV) app.disableHardwareAcceleration();
+// CI Macs have no reliable GPU. Exercise Chromium’s software recorder.
+app.disableHardwareAcceleration();
 app.commandLine.appendSwitch("disable-backgrounding-occluded-windows");
 app.commandLine.appendSwitch("disable-renderer-backgrounding");
 app
@@ -268,6 +269,15 @@ app
         true,
         "Second.wav",
       ]);
+      if (process.env.STUDIO_SIMULATE_FAILURE)
+        await js(`
+        window.attempts=0;
+        const startRecording=MediaRecorder.prototype.start;
+        MediaRecorder.prototype.start=function(...args){
+          startRecording.call(this,...args);
+          if(++window.attempts===1) setTimeout(()=>this.dispatchEvent(new Event('error')),320)
+        };true
+      `);
       await click("export");
       await js("document.querySelector('#content .accent').click()");
       try {
@@ -281,6 +291,8 @@ app
         throw e;
       }
       const result = await js("window.mediaCheck");
+      if (process.env.STUDIO_SIMULATE_FAILURE)
+        assert.equal(await js("window.attempts"), 2);
       console.log("WebM audio analysis", result);
       assert.ok(
         result.bytes > 1000 &&
