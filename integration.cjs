@@ -70,12 +70,12 @@ app
     }).listen(0, "127.0.0.1");
     await once(s, "listening");
     const win = new BrowserWindow({
-      show: false,
+      show: !!process.env.STUDIO_TEST_WAV,
       width: 1586,
       height: 992,
       useContentSize: true,
       webPreferences: {
-        offscreen: true,
+        offscreen: !process.env.STUDIO_TEST_WAV,
         sandbox: true,
         backgroundThrottling: false,
       },
@@ -89,7 +89,7 @@ app
     await win.loadURL("http://127.0.0.1:" + s.address().port + "/");
     const js = (x) => wc.executeJavaScript(x, true);
     const wait = async (x) => {
-      for (let i = 0; i < 80; i++) {
+      for (let i = 0; i < 180; i++) {
         if (await js(x)) return;
         await new Promise((ok) => setTimeout(ok, 75));
       }
@@ -224,7 +224,21 @@ app
               const decoded=await ctx.decodeAudioData(await file.arrayBuffer());
               let peak=0;
               for (const value of decoded.getChannelData(0)) peak=Math.max(peak,Math.abs(value));
-              window.mediaCheck={bytes:file.size,peak,duration:decoded.duration};
+              const v=document.createElement("video");
+              v.muted=true;
+              await new Promise((resolve,reject)=>{
+                v.onloadeddata=resolve;
+                v.onerror=()=>reject(Error("Export has no decodable video"));
+                v.src=this.href;
+                v.preload="auto";
+              });
+              const frame=document.createElement("canvas");
+              frame.width=32;frame.height=18;
+              const pixels=frame.getContext("2d");
+              pixels.drawImage(v,0,0,32,18);
+              const red=pixels.getImageData(0,0,32,18).data.filter((_,i)=>i%4===0);
+              const contrast=Math.max(...red)-Math.min(...red);
+              window.mediaCheck={bytes:file.size,peak,duration:decoded.duration,width:v.videoWidth,height:v.videoHeight,contrast};
               await ctx.close();
             }
           } catch(err){window.mediaCheck={error:err.message}}
@@ -245,8 +259,10 @@ app
       assert.ok(
         result.bytes > 1000 &&
           result.peak > 0.0001 &&
-          result.duration > 1.75 &&
-          result.duration < 3.2,
+          result.width === 1280 &&
+          result.height === 720 &&
+          result.contrast > 30 &&
+          Math.abs(result.duration - 2.4) < 0.125,
       );
       console.log(
         "Two tracks, overflow guard, volume, mute, project file and audible WebM passed.",
