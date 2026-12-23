@@ -23,7 +23,8 @@
         ><i data-i="Save"></i>
       </button>
       <div class="right">
-        <button id="credits" title="Polireum account and credits">
+        <button id="guide" class="box">Quick start</button
+        ><button id="credits" title="Polireum account and credits">
           <i data-i="Coins"></i><span id="balance">Sign in</span></button
         ><button class="white" id="export"><i data-i="Upload"></i>Export</button
         ><button id="account" aria-label="Polireum account">
@@ -34,7 +35,7 @@
     <main>
       <nav>
         <button id="home"><i data-i="House"></i>Home</button>
-        <button id="assets"><i data-i="Images"></i>Assets</button>
+        <button id="assets"><i data-i="Images"></i>Import</button>
         <button id="create" class="active">
           <i data-i="Sparkles"></i>Create
         </button>
@@ -162,11 +163,12 @@ Slow push in as the tiger lowers its head. Mist drifts through the trees.</texta
     </main>
     <footer>
       <div id="tools">
-        <b>Timeline</b
+        <b>Timeline</b><button id="begin" class="box">New project</button
+        ><button id="save" class="box">Save project</button
         ><button id="trim" title="Edit selected clip">
-          <i data-i="MousePointer2"></i></button
+          <i data-i="MousePointer2"></i>Edit</button
         ><button id="cut" title="Split at playhead">
-          <i data-i="Scissors"></i></button
+          <i data-i="Scissors"></i>Split</button
         ><button id="snap" title="Snap to clip edges" class="on">
           <i data-i="Magnet"></i></button
         ><button id="undo" title="Undo"><i data-i="Undo2"></i></button
@@ -190,8 +192,8 @@ Slow push in as the tiger lowers its head. Mist drifts through the trees.</texta
           <div id="lanes">
             <div id="ruler"></div>
             <div id="film"></div>
-            <div class="wave"></div>
-            <div class="wave score"></div>
+            <button class="wave"></button>
+            <button class="wave score"></button>
             <div id="needle"></div>
           </div>
         </div>

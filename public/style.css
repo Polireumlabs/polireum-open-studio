@@ -933,3 +933,75 @@ body.focus footer {
 #viewer:fullscreen {
   background: #101114;
 }
+
+#guide,
+#tools button {
+  font-size: 0.88rem;
+}
+#tools .box {
+  padding: 0.27rem 0.66rem;
+}
+#tools b {
+  margin-right: 0.4rem;
+}
+#tools button:disabled {
+  opacity: 0.55;
+}
+.wave small {
+  max-width: 85%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.85rem;
+}
+.wave:focus-visible {
+  outline-offset: -2px;
+}
+.wave:not(.filled) canvas {
+  background: #1c2024;
+  border: 1px dashed #4c5359;
+}
+.wave:not(.filled):hover canvas {
+  background: #283235;
+}
+.wave:not(.filled) small {
+  color: #ebf0f1;
+  background: transparent;
+}
+#trackNames [aria-pressed="true"],
+#volume[aria-pressed="true"] {
+  color: var(--acid);
+}
+#preview:has(.empty) {
+  place-items: center;
+}
+.empty {
+  text-align: center;
+  max-width: 28rem;
+  padding: 1rem;
+}
+.empty button {
+  margin: 1rem auto 0;
+}
+#trackNames > div button:first-child {
+  text-overflow: ellipsis;
+}
+#scroll {
+  scrollbar-gutter: stable;
+}
+#content input[type="range"] {
+  accent-color: var(--acid);
+}
+@media (max-width: 1150px) {
+  #tools {
+    gap: 0.35rem;
+  }
+  #tools button {
+    gap: 0.25rem;
+  }
+  #project span {
+    max-width: 15vw;
+  }
+  header {
+    padding: 0 0.7rem;
+  }
+}

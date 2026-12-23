@@ -14,6 +14,7 @@ import {
   addFile,
   setupTimeline,
   exportPanel,
+  audioMenu,
 } from "./timeline.js";
 setupTimeline();
 let models = [],
@@ -501,9 +502,7 @@ function result(j) {
         );
       } catch {
         close();
-        toast(
-          "Open the result in your browser, save the file and import it via Assets.",
-        );
+        toast("Open the result in your browser, save the file and use Import.");
       } finally {
         add.disabled = false;
       }
@@ -699,7 +698,12 @@ $("settings").onclick = () =>
       "Space plays or pauses. Double-click a shot to edit it. Save projects from the title bar before leaving.",
     ),
   );
-$("audio").onclick = () => switchKind("audio");
+$("audio").onclick = () =>
+  audioMenu(() => {
+    close();
+    view(false);
+    switchKind("audio");
+  });
 for (const b of document.querySelectorAll("[data-kind]"))
   b.onclick = () => switchKind(b.dataset.kind);
 $("model").onchange = () => {
@@ -712,6 +716,20 @@ $("sync").onclick = () => {
   if (!retry) init();
   else overview().catch((e) => setStatus(e.message));
 };
+document.addEventListener("projectchange", (event) => {
+  view(false);
+  if (working || retry) return;
+  reference = "";
+  for (const key of Object.keys(prompts)) {
+    if (event.detail?.demo) prompts[key] = samplePrompts[key];
+    else if (prompts[key] === samplePrompts[key]) prompts[key] = "";
+  }
+  if (event.detail?.demo || $("prompt").value === samplePrompts[kind])
+    $("prompt").value = prompts[kind];
+  $("prompt").placeholder = "Describe what you want to create…";
+  showReference();
+  change();
+});
 document.addEventListener("shapechange", change);
 document.addEventListener("shotchange", showReference);
 window.addEventListener("focus", () => {
