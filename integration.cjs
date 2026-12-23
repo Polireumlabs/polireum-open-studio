@@ -2,7 +2,7 @@
 const { app, BrowserWindow } = require("electron"),
   { once } = require("node:events"),
   assert = require("node:assert/strict");
-app.disableHardwareAcceleration();
+if (!process.env.STUDIO_TEST_WAV) app.disableHardwareAcceleration();
 app
   .whenReady()
   .then(async () => {
@@ -226,12 +226,17 @@ app
               for (const value of decoded.getChannelData(0)) peak=Math.max(peak,Math.abs(value));
               const v=document.createElement("video");
               v.muted=true;
+              document.body.append(v);
+              window.decodeInfo={bytes:file.size,peak,duration:decoded.duration};
+              setTimeout(()=>{ if (!window.mediaCheck) window.mediaCheck={...window.decodeInfo,readyState:v.readyState,width:v.videoWidth,error:"Frame timeout"} },6000);
               await new Promise((resolve,reject)=>{
                 v.onloadeddata=resolve;
                 v.onerror=()=>reject(Error("Export has no decodable video"));
                 v.src=this.href;
                 v.preload="auto";
+                v.play().catch(reject);
               });
+              v.pause();
               const frame=document.createElement("canvas");
               frame.width=32;frame.height=18;
               const pixels=frame.getContext("2d");
@@ -241,7 +246,7 @@ app
               window.mediaCheck={bytes:file.size,peak,duration:decoded.duration,width:v.videoWidth,height:v.videoHeight,contrast};
               await ctx.close();
             }
-          } catch(err){window.mediaCheck={error:err.message}}
+          } catch(err){window.mediaCheck={...window.decodeInfo,error:err.message}}
         };
       })()`);
       await click("save");
