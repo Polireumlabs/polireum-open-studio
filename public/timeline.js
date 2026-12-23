@@ -949,7 +949,7 @@ function canvasForExport() {
     height: 2 * Math.round((h * scale) / 2),
   });
 }
-async function record() {
+async function record(retry = false) {
   if (!shot() || rendering) return;
   await flushRecovery().catch(() => {});
   if (rendering || !$("modal").open) return;
@@ -975,12 +975,16 @@ async function record() {
     silence.start();
   }
   const recorder = new MediaRecorder(stream, {
-      mimeType: "video/webm",
+      mimeType:
+        retry && MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
+          ? "video/webm;codecs=vp8,opus"
+          : "video/webm",
       videoBitsPerSecond: 5500000,
     }),
     parts = [];
   const progress = el("progress", { max: length(), value: 0 });
-  let cancel = false;
+  let cancel = false,
+    failed = false;
   openPanel(
     "Exporting WebM",
     note("Keep Studio in front during real-time export."),
@@ -1001,14 +1005,26 @@ async function record() {
     stop();
     seek(old);
     rendering = false;
+    if (!cancel && (failed || !parts.length) && !retry) {
+      // Some systems lose their encoder during capture. Start over once,
+      // keeping the modal open and discarding incomplete chunks.
+      toast("Recording paused. Retrying export from the start…");
+      record(true).catch(exportFailed);
+      return;
+    }
     $("close").disabled = false;
     close();
-    if (!cancel && parts.length)
-      save(new Blob(parts, { type: "video/webm" }), "Studio.webm");
-    else toast("Export stopped.");
+    if (cancel) toast("Export stopped.");
+    else if (failed || !parts.length)
+      toast("Recording failed. Your project is safe. Try exporting again.");
+    else save(new Blob(parts, { type: "video/webm" }), "Studio.webm");
   };
-  recorder.onerror = () => {
-    cancel = true;
+  recorder.onerror = (event) => {
+    failed = true;
+    console.error(
+      "WebM recording failed",
+      event.error?.name || "Encoder error",
+    );
   };
   seek(0);
   const first = $("preview").firstElementChild;
@@ -1055,7 +1071,7 @@ async function record() {
   recorder.start(1000);
   play();
   const paintFrame = () => {
-    if (cancel || !playing) {
+    if (cancel || failed || !playing) {
       if (recorder.state !== "inactive") recorder.stop();
       return;
     }
@@ -1064,6 +1080,12 @@ async function record() {
     requestAnimationFrame(paintFrame);
   };
   paintFrame();
+}
+function exportFailed() {
+  rendering = false;
+  $("close").disabled = false;
+  close();
+  toast("Video export unavailable on this device.");
 }
 export function exportPanel() {
   openPanel(
@@ -1093,13 +1115,7 @@ export function exportPanel() {
       : [
           button(
             "Export timeline · WebM",
-            () =>
-              record().catch(() => {
-                rendering = false;
-                $("close").disabled = false;
-                close();
-                toast("Video export unavailable on this device.");
-              }),
+            () => record().catch(exportFailed),
             "accent",
           ),
           button("Save current frame · PNG", () => {
