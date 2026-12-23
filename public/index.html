@@ -174,7 +174,8 @@ Slow push in as the tiger lowers its head. Mist drifts through the trees.</texta
         ><button id="undo" title="Undo"><i data-i="Undo2"></i></button
         ><button id="redo" title="Redo"><i data-i="Redo2"></i></button>
         <div class="right">
-          <button id="zoomOut" title="Zoom out"><i data-i="Minus"></i></button
+          <span id="saved" role="status"></span
+          ><button id="zoomOut" title="Zoom out"><i data-i="Minus"></i></button
           ><input
             type="range"
             id="zoom"
@@ -199,6 +200,11 @@ Slow push in as the tiger lowers its head. Mist drifts through the trees.</texta
         </div>
       </div>
     </footer>
+    <div id="updateBar" hidden role="status">
+      <span id="updateText"></span>
+      <button id="details" class="box">Review</button>
+      <button id="later">Later</button>
+    </div>
     <dialog id="modal">
       <div class="head">
         <strong id="heading"></strong

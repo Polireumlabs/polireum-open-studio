@@ -253,7 +253,79 @@ function play() {
   $("play").replaceChildren(icon("Pause"));
   tick();
 }
+let revision = 0,
+  backedUp = 0,
+  pendingWrite,
+  autoTimer,
+  copying = 0;
+export const isBusy = () => rendering || copying > 0;
+const showSave = (text) => {
+  if ($("saved")) $("saved").textContent = text;
+};
+function changed() {
+  if (!window.studioHost) return;
+  revision++;
+  showSave("Saving…");
+  clearTimeout(autoTimer);
+  autoTimer = setTimeout(() => flushRecovery().catch(() => {}), 1800);
+}
+async function persist() {
+  while (backedUp < revision) {
+    const target = revision;
+    const data = await serialize();
+    const response = await fetch("/api/recovery", {
+      method: "POST",
+      headers: { "x-open-studio": "1", "Content-Type": "application/json" },
+      body: data,
+      signal: AbortSignal.timeout(55000),
+    });
+    if (!response.ok) throw Error("Snapshot not saved");
+    backedUp = target;
+  }
+  showSave("Saved locally");
+}
+export async function flushRecovery() {
+  if (!window.studioHost || backedUp === revision) return;
+  if (!pendingWrite)
+    pendingWrite = persist()
+      .catch((e) => {
+        showSave("Autosave failed");
+        toast(
+          "Check disk space and save a project file. The embedded media limit is 180 MB.",
+        );
+        throw e;
+      })
+      .finally(() => {
+        pendingWrite = null;
+      });
+  await pendingWrite;
+  if (backedUp !== revision) await flushRecovery();
+}
+export async function recoveryList() {
+  const res = await fetch("/api/recovery", {
+    headers: { "x-open-studio": "1" },
+  });
+  if (!res.ok) throw Error();
+  return res.json();
+}
+export async function restoreCopy(time) {
+  if (isBusy()) return;
+  copying++;
+  try {
+    const res = await fetch("/api/recovery/" + time, {
+      headers: { "x-open-studio": "1" },
+    });
+    if (!res.ok) throw Error();
+    await loadProject(await res.blob());
+  } catch {
+    close();
+    toast("Cannot read this recovery copy. Try an earlier one.");
+  } finally {
+    copying--;
+  }
+}
 function commit() {
+  changed();
   stop();
   undo.push({ project: structuredClone(project), pos });
   if (undo.length > 18) undo.shift();
@@ -264,6 +336,7 @@ function restore(from, to) {
   stop();
   to.push({ project, pos });
   const old = from.pop();
+  changed();
   project = old.project;
   pos = old.pos;
   draw();
@@ -490,6 +563,7 @@ function draw() {
     title.append(name);
     const mute = button(icon(project.muted[i] ? "VolumeX" : "Volume2"), () => {
       project.muted[i] = !project.muted[i];
+      changed();
       mute.replaceChildren(icon(project.muted[i] ? "VolumeX" : "Volume2"));
       mute.setAttribute("aria-pressed", String(project.muted[i]));
       paint();
@@ -499,6 +573,7 @@ function draw() {
     mute.title = "Mute or unmute " + name;
     const lock = button(icon(project.locks[i] ? "Lock" : "LockOpen"), () => {
       project.locks[i] = !project.locks[i];
+      changed();
       draw();
     });
     lock.setAttribute("aria-pressed", String(project.locks[i]));
@@ -598,6 +673,14 @@ function audioPanel(i) {
   );
 }
 export async function addFile(file, index) {
+  copying++;
+  try {
+    return await importMedia(file, index);
+  } finally {
+    copying--;
+  }
+}
+async function importMedia(file, index) {
   const kind = file.type.split("/")[0];
   if (index !== undefined && kind !== "audio")
     throw Error("Select a supported audio file for this track.");
@@ -731,28 +814,57 @@ function toData(blob) {
     r.readAsDataURL(blob);
   });
 }
-async function store() {
-  const data = structuredClone(project);
+async function serialize() {
+  // Only include editable media and timeline state, never session or generator data.
+  const { name, shape, shots, tracks, muted, locks, gains, silent, fit, demo } =
+    project;
+  const copy = (c) =>
+    c && {
+      name: c.name,
+      type: c.type,
+      src: c.src,
+      duration: c.duration,
+      offset: c.offset,
+      ...(Number.isFinite(c.limit) ? { limit: c.limit } : {}),
+    };
+  const data = structuredClone({
+    name,
+    shape,
+    shots: shots.map(copy),
+    tracks: tracks.map(copy),
+    muted,
+    locks,
+    gains,
+    silent,
+    fit,
+    demo: demo === true,
+  });
   let bytes = 0;
+  for (const c of [...data.shots, ...data.tracks].filter(Boolean))
+    if (c.src.startsWith("blob:")) {
+      const b = await (await fetch(c.src)).blob();
+      bytes += b.size;
+      if (bytes > 180 * 1024 * 1024) throw Error();
+      c.src = await toData(b);
+    }
+  const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+  if (blob.size > 255 * 1024 * 1024) throw Error("Project too large");
+  return blob;
+}
+async function store() {
+  copying++;
   try {
-    for (const c of [...data.shots, ...data.tracks].filter(Boolean))
-      if (c.src.startsWith("blob:")) {
-        const b = await (await fetch(c.src)).blob();
-        bytes += b.size;
-        if (bytes > 180 * 1024 * 1024) throw Error();
-        c.src = await toData(b);
-      }
-    save(
-      new Blob([JSON.stringify(data)], { type: "application/json" }),
-      "Studio.polireum",
-    );
+    save(await serialize(), "Studio.polireum");
     close();
   } catch {
     close();
     toast("Project files support up to 180 MB of embedded media.");
+  } finally {
+    copying--;
   }
 }
 async function loadProject(file) {
+  copying++;
   try {
     if (file.size > 255 * 1024 * 1024) throw Error();
     const data = JSON.parse(await file.text());
@@ -805,6 +917,8 @@ async function loadProject(file) {
   } catch {
     close();
     toast("Unable to open this project. Choose a Studio project file.");
+  } finally {
+    copying--;
   }
 }
 function drawMedia(canvas, n) {
@@ -837,6 +951,8 @@ function canvasForExport() {
 }
 async function record() {
   if (!shot() || rendering) return;
+  await flushRecovery().catch(() => {});
+  if (rendering || !$("modal").open) return;
   stop();
   audioBus();
   const old = pos;
@@ -902,7 +1018,40 @@ async function record() {
       new Promise((ok) => (first.onloadeddata = ok)),
       new Promise((ok) => setTimeout(ok, 5000)),
     ]);
-  if (!cancel && stream.getAudioTracks().length) await context.resume();
+  // Wait for the source before starting the recorder clock, especially after seeking.
+  const sources = [first, ...trackNodes].filter(
+    (n) => n && n.tagName !== "IMG",
+  );
+  await Promise.all(
+    sources.map(async (n) => {
+      if (n.readyState >= 2 && !n.seeking) return;
+      await new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          n.removeEventListener("loadeddata", done);
+          n.removeEventListener("seeked", done);
+          resolve();
+        };
+        const timer = setTimeout(done, 3500);
+        n.addEventListener("loadeddata", done);
+        n.addEventListener("seeked", done);
+      });
+    }),
+  );
+  if (!cancel && stream.getAudioTracks().length) {
+    await Promise.race([
+      context.resume(),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+    if (context.state !== "running") {
+      silence?.stop();
+      silence?.disconnect();
+      stream.getVideoTracks()[0].stop();
+      throw Error("Audio unavailable");
+    }
+  }
+  drawMedia(canvas, first);
+  await new Promise((resolve) => requestAnimationFrame(resolve));
   recorder.start(1000);
   play();
   const paintFrame = () => {
@@ -1040,6 +1189,7 @@ export function setupTimeline() {
   $("redo").onclick = () => restore(redo, undo);
   $("volume").onclick = () => {
     project.silent = !project.silent;
+    changed();
     paint();
     updateVolume();
   };
@@ -1065,6 +1215,7 @@ export function setupTimeline() {
   };
   $("fit").onclick = () => {
     project.fit = $("preview").classList.toggle("contain");
+    changed();
     $("fit").textContent = project.fit ? "Fill" : "Fit";
   };
   $("zoom").oninput = () => {
