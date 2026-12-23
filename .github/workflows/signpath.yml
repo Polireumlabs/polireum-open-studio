@@ -32,8 +32,8 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: npm test
       - run: npm ci --no-audit --no-fund
+      - run: npm test
       - run: npm run dist -- --win nsis --x64
       - name: Check installer identity, install and launch without a live account
         id: inspect
@@ -110,6 +110,16 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
           "$hash  $($file.Name)" | Set-Content -Encoding ascii signed/SHA256SUMS.txt
           "Verified $publisher for $env:EXPECTED_VERSION at $env:GITHUB_SHA. SHA256 $hash" >> $env:GITHUB_STEP_SUMMARY
+      - name: Generate metadata from the verified signed installer only
+        shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $item = Get-Item -LiteralPath 'signed/Polireum-Open-Studio-Windows.exe'
+          $digest = [Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData([IO.File]::ReadAllBytes($item.FullName)))
+          $channel = if ($env:EXPECTED_VERSION -match '-beta\.') { 'beta' } elseif ($env:EXPECTED_VERSION -match '^\d+\.\d+\.\d+$') { 'latest' } else { throw 'Unsupported update channel' }
+          $info = @{ version=$env:EXPECTED_VERSION; path=$item.Name; sha512=$digest; releaseDate=[DateTime]::UtcNow.ToString('o'); files=@(@{url=$item.Name; sha512=$digest; size=$item.Length}) }
+          $info | ConvertTo-Json -Depth 5 | Set-Content -Encoding utf8NoBOM "signed/$channel.yml"
       - name: Save verified candidate for release review
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -117,6 +127,8 @@ jobs:
           path: |
             signed/Polireum-Open-Studio-Windows.exe
             signed/SHA256SUMS.txt
+            signed/*.yml
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+

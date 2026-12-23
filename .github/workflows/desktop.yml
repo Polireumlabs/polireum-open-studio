@@ -2,8 +2,8 @@ name: Desktop beta
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-    paths: ['.github/workflows/desktop.yml']
+    branches: [feature/studio-2-3]
+    paths: ['.github/workflows/desktop.yml', 'updates.cjs', 'release-feed.cjs', 'phase23.test.cjs', 'public/**', 'desktop.cjs', 'integration.cjs', 'package*.json', 'preload.cjs', 'server.mjs', 'recovery.mjs']
 
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: [windows-latest, macos-15, macos-15-intel]
     steps:
       - uses: actions/checkout@v6
         with:
@@ -29,11 +29,22 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - run: npm test
       - run: npm ci --no-audit --no-fund
-      - name: Exercise email sign-in, wallet and editing with mocks
+      - run: npm test
+      - name: Test Windows editor with a local system sound
         if: runner.os == 'Windows'
-        run: npx --no-install electron integration.cjs
+        shell: pwsh
+        run: |
+          $sound = Get-ChildItem "$env:WINDIR\Media" -Filter '*.wav' | Where-Object { $_.Length -gt 30000 -and $_.Length -lt 500000 -and $_.Name -match 'notify|ding|chord|error|alert|exclamation' } | Select-Object -First 1
+          if (!$sound) { throw "Runner has no suitable WAV file" }
+          $env:STUDIO_TEST_WAV = $sound.FullName
+          npx --no-install electron integration.cjs
+      - name: Test Mac editor with a local system sound
+        if: runner.os == 'macOS'
+        run: |
+          export STUDIO_TEST_WAV="$RUNNER_TEMP/fixture.wav"
+          afconvert -f WAVE -d LEI16 /System/Library/Sounds/Glass.aiff "$STUDIO_TEST_WAV"
+          npx --no-install electron integration.cjs
       - name: Build Windows per-user installer
         if: runner.os == 'Windows'
         run: npm run dist -- --win nsis --x64
@@ -48,10 +59,10 @@ jobs:
           $proc = Start-Process -FilePath $app.FullName -ArgumentList "--studio-smoke-test" -PassThru
           if (!$proc.WaitForExit(60000) -or $proc.ExitCode -ne 0) { throw "Launch failed" }
       - name: Build universal Mac disk image
-        if: runner.os == 'macOS'
+        if: matrix.os == 'macos-15'
         run: npm run dist -- --mac dmg --universal
       - name: Mount the DMG, verify both architectures and launch offline
-        if: runner.os == 'macOS'
+        if: matrix.os == 'macos-15'
         run: |
           set -euo pipefail
           dmg=dist/Polireum-Open-Studio-Mac.dmg
@@ -65,20 +76,22 @@ jobs:
           codesign --verify --deep --strict "$bundle"
           "$exe" --studio-smoke-test
       - uses: actions/upload-artifact@v7
+        if: matrix.os != 'macos-15-intel'
         with:
           name: installers-${{ runner.os }}
           path: |
             dist/Polireum-Open-Studio-Windows.exe
             dist/Polireum-Open-Studio-Mac.dmg
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
           compression-level: 0
 
-  beta:
+  draft:
+    name: Stage installers for release review
     needs: build
-    if: github.event_name == 'push' && github.repository == 'Polireumlabs/polireum-open-studio' && github.ref == 'refs/heads/main'
+    if: github.repository == 'Polireumlabs/polireum-open-studio' && github.ref == 'refs/heads/feature/studio-2-3' && github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:
@@ -87,28 +100,28 @@ jobs:
           pattern: installers-*
           merge-multiple: true
           path: installers
-      - name: Publish both tested installers as a prerelease
+      - name: Prepare a draft without publishing unsigned updates
         working-directory: installers
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          tag=v1.3.0-beta.1
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists. Review artifacts manually."
+            exit 0
+          fi
           win=Polireum-Open-Studio-Windows.exe
           mac=Polireum-Open-Studio-Mac.dmg
           sha256sum "$win" "$mac" > SHA256SUMS.txt
           cat > notes.md <<'NOTES'
-          **Choose the installer under Assets. No Node.js or terminal needed.**
+          **Open Studio 1.3 beta** adds background release checks, local recovery, a beginner guide, volume sliders and improved timeline editing.
 
-          * **Windows x64** — Open Polireum-Open-Studio-Windows.exe. It installs for your account and launches Studio.
-          * **Mac (Apple silicon or Intel)** — Open Polireum-Open-Studio-Mac.dmg, drag Studio to Applications, then open it.
+          Save your existing project before installing. Earlier versions need a manual upgrade. Go to Settings to check for updates or restore one of the last three local snapshots.
 
-          **Beta** — Windows is unsigned. Mac has an ad hoc signature only, without Apple notarization. If your computer blocks the app, keep its protections enabled and [use Studio in your browser](https://polireum.dev/studio).
+          This candidate includes an unsigned Windows installer and an ad hoc signed Mac app without notarization. Keep system protections enabled. Use [Web Studio](https://polireum.dev/studio) if installation is blocked. Future automatic installs require verified signed updates. Macs will need a Developer ID signed and notarized baseline first.
 
-          **New in this beta** — storyboard, workflow view, timeline editing, local projects, PNG and WebM export. Sample audio lanes are silent until you add media.
-
-          Sign in with your Polireum.dev email and verification code. No API key required. Your existing credits work here. Check the price before choosing Generate. Save your project before quitting.
-
-          [Code signing policy](https://github.com/Polireumlabs/polireum-open-studio#code-signing-policy) · [Privacy policy](https://github.com/Polireumlabs/polireum-open-studio#privacy-policy)
+          [Code signing and privacy](https://github.com/Polireumlabs/polireum-open-studio#code-signing-policy)
           NOTES
-          gh release create v1.2.0-beta.1 "$win" "$mac" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "Polireum Open Studio 1.2 · Studio and account beta" --notes-file notes.md
+          gh release create "$tag" "$win" "$mac" SHA256SUMS.txt --draft --prerelease --target "$GITHUB_SHA" --title "Open Studio 1.3 beta · Updates, recovery and timeline improvements" --notes-file notes.md
