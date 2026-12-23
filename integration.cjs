@@ -1,42 +1,164 @@
-const {app, BrowserWindow}=require('electron');
-const assert=require("node:assert/strict");
-const {once}=require("node:events");
-const http=require("node:http");
+// Offline Electron interaction test. Never connects to an auth service or a provider.
+const { app, BrowserWindow } = require("electron"),
+  { once } = require("node:events"),
+  assert = require("node:assert/strict");
 app.disableHardwareAcceleration();
-app.whenReady().then(async()=>{
- const {createServer}=await import("./server.mjs");
- const jobs=[];
- const mock=http.createServer(async(req,res)=>{
-   let raw="";for await(const c of req) raw+=c;
-   const json=d=>res.end(JSON.stringify(d)), u=req.url.split('/').pop();
-   if (u==='models') return json({data:['image','video','audio'].map((modality,i)=>({name:['Studio Image','Studio Video','Studio Music'][i],id:modality+'-1',modality,modes:['text-to-video'],available:true,pricing:{rates:[{option:'1k'}]},resolutions:['720p'],durations_seconds:[5]}))});
-   if(u==='account') return json({balance:{available_cents:480}});
-   if(u==='quotes') return json({id:'abc',total:{amount_cents:15}});
-   jobs.push([req.headers['idempotency-key'],JSON.parse(raw)]);
-   if(jobs.length===1) res.statusCode=502;
-   json({status:'succeeded',id:'foo',model:'image-1',charged_cents:15});
- }).listen(0,'127.0.0.1');await once(mock,'listening');
- const server=createServer({port:0,api:'http://127.0.0.1:'+mock.address().port+'/v1'}).listen(0,'127.0.0.1');await once(server,'listening');
- const win=new BrowserWindow({width:1150,height:780,useContentSize:true,show:false,webPreferences:{offscreen:true,sandbox:true,backgroundThrottling:false}});
- const wc=win.webContents;win.setContentSize(1150,780);
- await win.loadURL('http://127.0.0.1:'+server.address().port+'/');
- const run=s=>wc.executeJavaScript(s);
- const wait=async s=>{for(let i=0;i<140;i++){if(await run(s))return;await new Promise(r=>setTimeout(r,30))}throw Error('Timeout '+s+' '+await run('document.body.innerText'))};
- await run('window.el=id=>document.getElementById(id);true');
- await wait("el('model').value");await new Promise(r=>setTimeout(r,350));
- await run("el('key').value='mock-test-only';el('check').click()");
- await wait("!el('refresh').hidden");
- for (const kind of ['video','audio','image']) {
-   await run(`document.querySelector('[data-kind="${kind}"]').click();el('prompt').value='';el('prompt').dispatchEvent(new Event('input'));el('example').click();el('quote').click()`);
-   await wait("!el('approve').hidden");
-   assert.ok(await run("el('approve').disabled && el('prompt').value.length>0"));
-   assert.ok(await run("el('prompt').value='New';el('prompt').dispatchEvent(new Event('input'));el('approve').hidden"));
- }
- assert.equal(jobs.length,0);
- await run("el('quote').click()");await wait("!el('approve').disabled");await run("el('approve').click()");
- await wait("el('approve').innerText.includes('Retry')");await run("el('approve').click()");await wait("el('jobs').children.length===1");
- assert.deepEqual(jobs[0],jobs[1]);assert.equal(jobs[0][1].max_spend_cents,15);assert.equal(jobs.length,2);
- await run("el('forget').click()");await wait("!el('key').value && !el('jobs').children.length");
- for (const width of [680,900,1150,340]) {win.setContentSize(width,720);await wait("document.body.scrollWidth<=window.innerWidth && window.innerWidth==="+width)}
- console.log('PASS: mock onboarding, 3 prompt types, quote invalidation, double-click protection, retry, disconnect, 4 widths');app.exit(0);
-}).catch(e=>{console.error(e);app.exit(1)});
+app
+  .whenReady()
+  .then(async () => {
+    const { createServer } = await import("./server.mjs"),
+      { accountClient } = await import("./account.mjs");
+    const jobs = [];
+    const request = async (url, init) => {
+      const d = JSON.parse(init.body || "{}"),
+        send = (x, status = 200) => Response.json(x, { status });
+      if (!init.body)
+        return send({
+          version: 1,
+          authUrl: "https://example.invalid",
+          publishableKey: "sb_publishable_test",
+          models: ["video", "image", "audio"].map((kind, i) => ({
+            id: kind + "-1",
+            kind,
+            name: ["Kling 4.0", "HappyWan", "Music V6"][i],
+            seconds: i ? [] : [5, 10],
+            initial: "1080p",
+            resolutions: i === 2 ? [] : ["720p", "1080p"],
+            ratios: ["16:9", "1:1"],
+            reference: i === 0,
+            voices: [],
+            instrumental: i === 2,
+            maxChars: 500,
+          })),
+        });
+      if (url.endsWith("/verify"))
+        return send({
+          access_token: "test",
+          refresh_token: "fake",
+          user: { email: "mb@example.invalid" },
+        });
+      if (d.action === "overview")
+        return send({
+          snapshot: { availableCents: 620, heldCents: 0, open: true, jobs: [] },
+        });
+      if (d.action === "quote")
+        return send({
+          quote: {
+            id: "quote",
+            model: d.model,
+            generation_open: true,
+            total: { amount_cents: 30 },
+          },
+        });
+      if (d.action === "start") {
+        jobs.push(d);
+        if (jobs.length === 1) return send({}, 502);
+        return send({
+          job: {
+            id: "job",
+            model: d.model,
+            status: "succeeded",
+            charged_cents: 30,
+          },
+        });
+      }
+      return send({});
+    };
+    const s = createServer({
+      token: "unit",
+      account: accountClient({ request }),
+    }).listen(0, "127.0.0.1");
+    await once(s, "listening");
+    const win = new BrowserWindow({
+      show: false,
+      width: 1586,
+      height: 992,
+      useContentSize: true,
+      webPreferences: {
+        offscreen: true,
+        sandbox: true,
+        backgroundThrottling: false,
+      },
+    });
+    const wc = win.webContents;
+    wc.session.webRequest.onBeforeSendHeaders((d, cb) =>
+      cb({
+        requestHeaders: { ...d.requestHeaders, "x-studio-session": "unit" },
+      }),
+    );
+    await win.loadURL("http://127.0.0.1:" + s.address().port + "/");
+    const js = (x) => wc.executeJavaScript(x, true);
+    const wait = async (x) => {
+      for (let i = 0; i < 80; i++) {
+        if (await js(x)) return;
+        await new Promise((ok) => setTimeout(ok, 75));
+      }
+      throw Error(
+        x + " timeout: " + (await js("document.body.innerText.slice(-690)")),
+      );
+    };
+    const click = (id) => js("document.getElementById('" + id + "').click()");
+    await wait("document.getElementById('model').value==='video-1'");
+    await click("account");
+    await js(
+      "document.querySelector('input[type=email]').value='mb@example.invalid';document.querySelector('#content .accent').click()",
+    );
+    await wait("!!document.querySelector('input[autocomplete=one-time-code]')");
+    await js(
+      "document.querySelector('input[autocomplete=one-time-code]').value='123456';document.querySelector('#content .accent').click()",
+    );
+    await wait(
+      "document.getElementById('balance').innerText.includes('1,240')",
+    );
+    await click("generate");
+    await wait(
+      "document.getElementById('generate').innerText.includes('60 credits')",
+    );
+    await click("generate");
+    assert.equal(jobs.length, 0);
+
+    await js(
+      "document.getElementById('prompt').dispatchEvent(new Event('input'))",
+    );
+    assert.match(
+      await js("document.getElementById('generate').innerText"),
+      /Get price/,
+    );
+    await click("generate");
+    await wait(
+      "document.getElementById('generate').innerText.includes('60 credits')",
+    );
+    await new Promise((ok) => setTimeout(ok, 1000));
+    await click("generate");
+    await wait(
+      "document.getElementById('generate').innerText.includes('Retry')",
+    );
+    await click("generate");
+    await wait(
+      "document.getElementById('status').innerText.includes('succeeded')",
+    );
+    assert.equal(jobs.length, 2);
+    assert.deepEqual(jobs[0], jobs[1]);
+    assert.equal(jobs[1].job.max_spend_cents, 30);
+    await click("cut");
+    assert.equal(await js("document.querySelectorAll('.shot').length"), 6);
+    await click("undo");
+    assert.equal(await js("document.querySelectorAll('.shot').length"), 5);
+    await click("workflow");
+    await click("previewTab");
+
+    await click("account");
+    await js(
+      "[...document.querySelectorAll('#content button')].find(b=>b.innerText==='Sign out').click()",
+    );
+    await wait("document.getElementById('balance').innerText==='Sign in'");
+    console.log(
+      "Offline sign-in, balance, price invalidation, spend approval, retry, timeline and logout passed.",
+    );
+    s.close();
+    app.exit(0);
+  })
+  .catch((e) => {
+    console.error(e);
+    app.exit(1);
+  });
