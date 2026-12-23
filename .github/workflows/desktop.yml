@@ -31,6 +31,9 @@ jobs:
           package-manager-cache: false
       - run: npm test
       - run: npm ci --no-audit --no-fund
+      - name: Exercise email sign-in, wallet and editing with mocks
+        if: runner.os == 'Windows'
+        run: npx --no-install electron integration.cjs
       - name: Build Windows per-user installer
         if: runner.os == 'Windows'
         run: npm run dist -- --win nsis --x64
@@ -102,6 +105,10 @@ jobs:
 
           **Beta** — Windows is unsigned. Mac has an ad hoc signature only, without Apple notarization. If your computer blocks the app, keep its protections enabled and [use Studio in your browser](https://polireum.dev/studio).
 
-          Choose **Get an API key**, paste your own key and click **Connect**. Try an example and get a free quote. Generating uses Polireum credits after approval. Save finished creations before closing. The source archives are for developers.
+          **New in this beta** — storyboard, workflow view, timeline editing, local projects, PNG and WebM export. Sample audio lanes are silent until you add media.
+
+          Sign in with your Polireum.dev email and verification code. No API key required. Your existing credits work here. Check the price before choosing Generate. Save your project before quitting.
+
+          [Code signing policy](https://github.com/Polireumlabs/polireum-open-studio#code-signing-policy) · [Privacy policy](https://github.com/Polireumlabs/polireum-open-studio#privacy-policy)
           NOTES
-          gh release create v1.1.0-beta.1 "$win" "$mac" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "Polireum Open Studio 1.1 · Desktop beta" --notes-file notes.md
+          gh release create v1.2.0-beta.1 "$win" "$mac" SHA256SUMS.txt --target "$GITHUB_SHA" --prerelease --title "Polireum Open Studio 1.2 · Studio and account beta" --notes-file notes.md
