@@ -15,6 +15,7 @@ import {
   setupTimeline,
   exportPanel,
 } from "./timeline.js";
+import { chooseFrame } from "./frames.js";
 setupTimeline();
 let models = [],
   kind = "video",
@@ -27,7 +28,7 @@ let models = [],
   working = false,
   revision = 0,
   owner = 0,
-  reference = "",
+  choice,
   enabled = false,
   loading = false;
 const jobs = new Map(),
@@ -44,12 +45,18 @@ const samplePrompts = {
   audio: "Quiet rainforest ambience at dawn.",
 };
 const prompts = { ...samplePrompts };
-async function request(data) {
+async function request(data, frame) {
   const epoch = owner;
-  const response = await fetch("/api/desktop", {
+  const response = await fetch(frame ? "/api/frame" : "/api/desktop", {
     method: "POST",
-    headers: { "X-Open-Studio": "1", "Content-Type": "application/json" },
-    body: JSON.stringify(data),
+    headers: frame
+      ? {
+          "X-Open-Studio": "1",
+          "Content-Type": "image/jpeg",
+          "X-Frame-Key": data.key,
+        }
+      : { "X-Open-Studio": "1", "Content-Type": "application/json" },
+    body: frame || JSON.stringify(data),
   });
   const r = await response.json();
   if (epoch !== owner) throw Error("Account changed.");
@@ -79,7 +86,7 @@ function clearAccount() {
   jobs.clear();
   retry = null;
   quote = null;
-  reference = "";
+  resetChoice();
   revision++;
   setStatus("");
   $("after").textContent = "";
@@ -330,65 +337,80 @@ function check(id, title, checked) {
   n.className = "wide";
   $("options").append(n);
 }
+function resetChoice() {
+  if (choice?.preview) URL.revokeObjectURL(choice.preview);
+  choice = null;
+}
+function hasImage() {
+  return !!(choice?.url || choice?.blob);
+}
 function showReference() {
+  const src = choice?.preview || (!choice?.type === "image" ? shot().src : "");
   $("frame").replaceChildren(
-    shot()?.type === "image"
-      ? el("img", { src: shot().src, alt: "Storyboard preview" })
-      : icon("Image"),
+    src
+      ? el("img", {
+          src,
+          alt: choice ? "Attached starting image" : "Storyboard preview only",
+        })
+      : icon(choice?.url ? "Check" : "Image"),
   );
-  $("refStatus").textContent = reference ? "URL attached" : "Preview only";
-  if (reference) $("frame").replaceChildren(icon("Check"));
+  const status = $("refStatus");
+  status.textContent = hasImage()
+    ? choice.fromScene
+      ? "Shot attached"
+      : choice.blob
+        ? "Photo attached"
+        : "URL attached"
+    : choice?.text || !current()?.reference
+      ? "Text only"
+      : "Choose image";
+  status.title = choice?.name || "Select a shot, photo, link or text only";
+  $("frame").title = status.title;
 }
 function choose() {
-  if (working || retry) return;
-  if (!current()?.reference) {
-    toast("Select a model that accepts a starting image.");
-    return;
-  }
-  const field = el("input", {
-    type: "url",
-    value: reference,
-    placeholder: "https://…",
+  if (working || retry || !current() || kind === "audio") return;
+  chooseFrame({
+    model: current(),
+    current: choice,
+    jobs,
+    select(next) {
+      resetChoice();
+      choice = next;
+      if (
+        kind === "video" &&
+        hasImage() &&
+        $("prompt").value === samplePrompts.video
+      )
+        $("prompt").value =
+          "Preserve the same subject, face, clothing and setting. Add subtle natural motion and keep the shot continuous.";
+      showReference();
+      change();
+      setStatus(
+        choice.text
+          ? "Text only · The storyboard will not be used."
+          : "Starting image · " +
+              choice.name.slice(0, 55) +
+              ". Describe the motion in your prompt.",
+      );
+    },
   });
-  const err = note("");
-  const set = (url) => {
-    reference = url;
-    close();
-    showReference();
-    change();
-  };
-  openPanel(
-    "Starting image",
-    note(
-      "Choose a generated image or paste a public HTTPS image URL. Local storyboard shots are never uploaded automatically.",
-    ),
-    label("Image URL", field),
-    err,
-    button(
-      "Use this image",
-      () => {
-        if (!safeURL(field.value) || field.value.length > 2048)
-          err.textContent = "Enter a public HTTPS link.";
-        else set(field.value);
-      },
-      "accent",
-    ),
-    button("Use text only", () => set("")),
-    ...[...jobs.values()]
-      .filter((j) => safeURL(j.image?.url))
-      .slice(0, 8)
-      .map((j) =>
-        button("Use " + j.model + " · " + j.id.slice(0, 6), () =>
-          set(j.image.url),
-        ),
-      ),
-  );
 }
 function drawModels() {
   const last = $("model").value,
     list = models.filter((m) => m.kind === kind);
   $("model").replaceChildren(
-    ...list.map((m) => el("option", { value: m.id }, m.name)),
+    ...list.map((m) =>
+      el(
+        "option",
+        { value: m.id },
+        m.name +
+          (kind === "video"
+            ? m.reference
+              ? " · Image + text"
+              : " · Text only"
+            : ""),
+      ),
+    ),
   );
   if (!list.length)
     $("model").append(el("option", { value: "" }, "Connect to load models"));
@@ -400,12 +422,13 @@ function drawModels() {
 function drawOptions() {
   const m = current();
   wallet = null;
-  reference = "";
+  if (!m?.reference || choice?.text) resetChoice();
   $("options").replaceChildren();
   $("promptLabel").textContent = m?.voices?.length ? "Text to speak" : "Prompt";
   $("prompt").maxLength = m?.maxChars || 4000;
   $("cameraRow").hidden = kind !== "video";
-  $("reference").hidden = kind === "audio" || !!(m && !m.reference);
+  $("reference").hidden =
+    kind === "audio" || (kind === "image" && !m?.reference);
   showReference();
   if (m) {
     option("duration", "Duration", m.seconds, 5, (v) => v + " sec");
@@ -424,6 +447,7 @@ function drawOptions() {
 function switchKind(next) {
   if (retry || working) return;
   prompts[kind] = $("prompt").value;
+  if (kind !== next) resetChoice();
   kind = next;
   $("prompt").value = prompts[kind];
   for (const b of document.querySelectorAll("[data-kind]"))
@@ -442,6 +466,11 @@ function params() {
     throw Error(
       "Use up to " + m.maxChars + " characters including camera directions.",
     );
+  const reference = hasImage();
+  if (reference && !m.reference)
+    throw Error("Select a model that supports images.");
+  if (kind === "video" && !choice)
+    throw Error("Choose a starting image or confirm text only.");
   const options = { model };
   if ($("resolution")) options.resolution = $("resolution").value;
   if ($("duration")) options.duration = Number($("duration").value);
@@ -465,7 +494,7 @@ function params() {
     model,
     options,
     prompt,
-    ...(reference ? { image_url: reference } : {}),
+    frameId: choice?.id,
   };
 }
 function result(j) {
@@ -570,6 +599,7 @@ async function generate() {
   if (working || loading) return;
   if (!email) return account();
   if (!current() && !retry) return init();
+  if (!retry && kind === "video" && !choice) return choose();
   if (!retry && quote && wallet?.availableCents < quote.cents) return account();
   working = true;
   update();
@@ -596,13 +626,20 @@ async function generate() {
         q.generation_open === false
       )
         throw Error("Could not verify the price. No job submitted.");
+      if (kind === "video" && q.params?.mode !== form.options.mode)
+        throw Error("Wrong generation mode. No job submitted.");
       quote = {
         id: q.id,
         cents: q.total.amount_cents,
         form: JSON.stringify(form),
         ready: Date.now() + 900,
       };
-      setStatus(price(quote.cents) + " · Press Generate to approve.");
+      const source = hasImage()
+        ? (choice.blob ? "Upload " : "Use ") + choice.name.slice(0, 40)
+        : kind === "video"
+          ? "Text only"
+          : "Press Generate to approve";
+      setStatus(price(quote.cents) + " · " + source);
       return;
     }
     if (!retry) {
@@ -612,15 +649,28 @@ async function generate() {
         change();
         throw Error("Your selections changed. Check the price again.");
       }
+      const key = crypto.randomUUID();
+      if (choice?.blob) {
+        const frame = choice;
+        setStatus("Uploading starting image privately…");
+        const uploaded = await request({ key }, frame.blob);
+        if (!uploaded.ready || revision !== rev || choice !== frame) {
+          await request({ action: "discardFrame", key }).catch(() => {});
+          throw Error(
+            "Starting image changed. Nothing submitted. Check the price again.",
+          );
+        }
+      }
       retry = {
         action: "start",
         model: form.model,
-        key: crypto.randomUUID(),
+        key,
+        ...(choice?.blob ? { localFrame: true } : {}),
         job: {
           prompt: form.prompt,
           quote_id: quote.id,
           max_spend_cents: quote.cents,
-          ...(reference ? { image_url: reference } : {}),
+          ...(choice?.url ? { image_url: choice.url } : {}),
         },
       };
       quote = null;
@@ -646,7 +696,11 @@ async function generate() {
 function drawGraph() {
   const nodes = [
     ["Prompt", $("prompt").value.slice(0, 75), "promptNode"],
-    ["Keyframe", reference ? "Linked image" : "Text only", "keyNode"],
+    [
+      "Keyframe",
+      hasImage() ? choice.name.slice(0, 40) : $("refStatus").textContent,
+      "keyNode",
+    ],
     ["Motion", kind === "video" ? $("camera").value : kind, "motionNode"],
     ["Output", current()?.name || "Studio", "outputNode"],
   ];
@@ -682,7 +736,7 @@ $("history").onclick = history;
 $("settings").onclick = () =>
   openPanel(
     "Studio settings",
-    note("Polireum Open Studio · 1.2.0-beta.1"),
+    note("Polireum Open Studio · 1.2.1-beta.1"),
     button("Account and credits", account),
     button("Restore example prompt", () => {
       if (!working && !retry) {
@@ -713,7 +767,13 @@ $("sync").onclick = () => {
   else overview().catch((e) => setStatus(e.message));
 };
 document.addEventListener("shapechange", change);
-document.addEventListener("shotchange", showReference);
+document.addEventListener("shotchange", () => {
+  if (kind === "video" || choice?.fromScene) {
+    resetChoice();
+    change();
+  }
+  showReference();
+});
 window.addEventListener("focus", () => {
   if (email && !working && !loading) overview().catch(() => {});
 });

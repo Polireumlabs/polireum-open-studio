@@ -933,3 +933,9 @@ body.focus footer {
 #viewer:fullscreen {
   background: #101114;
 }
+
+#refStatus, #status { overflow-wrap: anywhere; }
+#refStatus { min-width: 0; }
+#content .error:empty { display: none; }
+#content input[type="file"][hidden] { display: none; }
+#frame img[alt="Attached starting image"] { object-fit: contain; }
