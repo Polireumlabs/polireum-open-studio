@@ -2,18 +2,16 @@
 
 A free, MIT-licensed desktop editor with a storyboard, preview, workflow view, generation controls and a multitrack timeline. Sign in with your Polireum.dev email to spend the same credits as the website. No developer API key is needed. Projects live on your computer.
 
-**Development version 1.2.1-beta.1** — The installers below are the previous release. For this update see Development.
-
-**[Desktop beta 1.2.0-beta.1](https://github.com/Polireumlabs/polireum-open-studio/releases/tag/v1.2.0-beta.1)** · [Web Studio](https://polireum.dev/studio) · [Previous beta](https://github.com/Polireumlabs/polireum-open-studio/releases/tag/v1.1.0-beta.1) · [Original source release](https://github.com/Polireumlabs/polireum-open-studio/releases/tag/v1.0.0)
+**[Desktop beta 1.2.1-beta.1](https://github.com/Polireumlabs/polireum-open-studio/releases/tag/v1.2.1-beta.1)** · [Web Studio](https://polireum.dev/studio) · [Previous beta](https://github.com/Polireumlabs/polireum-open-studio/releases/tag/v1.2.0-beta.1) · [Original source release](https://github.com/Polireumlabs/polireum-open-studio/releases/tag/v1.0.0)
 
 ## Install
 
-* [Windows x64](https://github.com/Polireumlabs/polireum-open-studio/releases/download/v1.2.0-beta.1/Polireum-Open-Studio-Windows.exe) — open the EXE to install for this user.
-* [Mac, Intel or Apple silicon](https://github.com/Polireumlabs/polireum-open-studio/releases/download/v1.2.0-beta.1/Polireum-Open-Studio-Mac.dmg) — open the disk image and drag Studio to Applications.
+* [Windows x64](https://github.com/Polireumlabs/polireum-open-studio/releases/download/v1.2.1-beta.1/Polireum-Open-Studio-Windows.exe) — open the EXE to install for this user.
+* [Mac, Intel or Apple silicon](https://github.com/Polireumlabs/polireum-open-studio/releases/download/v1.2.1-beta.1/Polireum-Open-Studio-Mac.dmg) — open the disk image and drag Studio to Applications.
 
 Windows is unsigned. Mac has an ad hoc signature and is not notarized. If installation is blocked, leave protections on and use [Web Studio](https://polireum.dev/studio). No automatic updates. Download future versions from [Releases](https://github.com/Polireumlabs/polireum-open-studio/releases).
 
-If you used the previous beta's Remember key option, use Disconnect & forget key there before upgrading. This release does not read the old key file. You can revoke an unused key from the website.
+If you used an older beta's Remember key option, use Disconnect & forget key there before upgrading. This release does not read the old key file. You can revoke an unused key from the website.
 
 ## Use Studio
 
