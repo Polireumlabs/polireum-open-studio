@@ -8,6 +8,7 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "public");
 const FILES = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/icons.svg": ["icons.svg", "image/svg+xml"],
+  "/frames.js": ["frames.js", "text/javascript; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
   "/timeline.js": ["timeline.js", "text/javascript; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
@@ -56,7 +57,7 @@ function readBody(req, limit = 32 * 1024) {
         req.destroy();
       } else chunks.push(c);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
 }
@@ -81,7 +82,10 @@ export function createServer({ token, account = accountClient() } = {}) {
         res.writeHead(204, SECURITY);
         return res.end();
       }
-      if (req.url !== "/api/desktop" || req.method !== "POST")
+      if (
+        !["/api/frame", "/api/desktop"].includes(req.url) ||
+        req.method !== "POST"
+      )
         return fail(res, 404, "Not found.");
       if (!token)
         return fail(
@@ -89,6 +93,22 @@ export function createServer({ token, account = accountClient() } = {}) {
           403,
           "Use the desktop app to sign in. This browser preview stays offline.",
         );
+      // The larger binary limit only applies to an explicitly selected frame.
+      if (req.url === "/api/frame") {
+        const key = req.headers["x-frame-key"];
+        if (
+          req.headers["x-open-studio"] !== "1" ||
+          req.headers["content-type"] !== "image/jpeg" ||
+          !/^[a-f0-9-]{36}$/.test(key || "")
+        )
+          return fail(res, 400, "Invalid frame request.");
+        const limit = 8 * 1024 * 1024;
+        if (Number(req.headers["content-length"]) > limit)
+          return fail(res, 413, "Choose a smaller picture.");
+        const jpeg = await readBody(req, limit);
+        const result = await account({ action: "frame", key, jpeg });
+        return send(res, 200, "application/json", JSON.stringify(result));
+      }
       if (
         req.headers["x-open-studio"] !== "1" ||
         !/^application\/json\b/i.test(req.headers["content-type"] || "")
@@ -96,7 +116,7 @@ export function createServer({ token, account = accountClient() } = {}) {
         return fail(res, 403, "Invalid request.");
       let data;
       try {
-        data = JSON.parse(await readBody(req));
+        data = JSON.parse((await readBody(req)).toString("utf8"));
       } catch {
         return fail(res, 400, "Check the request.");
       }
